@@ -1,9 +1,9 @@
 {
   "id": "smooth-u-xyos",
   "name": "Smooth U · 逍遥 OS 联动",
-  "description": "向本机 Smooth U 提供今日重点与七天时间块，可预览随手记、打开任务和控制逍遥计时。停用本插件即可断开。",
+  "description": "向本机 Smooth U 提供今日重点与七天时间块，可预览随手记、打开任务和控制逍遥计时。首次联机后支持任务栏离线读库和手动存草稿。",
   "author": "Smooth U XYOS contributors",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minAppVersion": "1.8.0",
   "isDesktopOnly": true
 }

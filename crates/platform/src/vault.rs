@@ -13,6 +13,11 @@ pub fn seal(plain: Vec<u8>) -> Vec<u8> {
     let sealed = std::env::var_os("SMOOTH_HOME").is_none().then(|| crypt(&plain, true)).flatten();
     sealed.map_or(plain, |s| [MARK, &s].concat())
 }
+/// Bindings that authorize local file access must never accept the legacy plaintext format.
+pub fn unseal_required(b: Vec<u8>) -> Option<Vec<u8>> {
+    crypt(b.strip_prefix(MARK)?, false)
+}
+
 /// An error if it was sealed by another user, or on another computer.
 pub fn unseal(b: Vec<u8>) -> Result<Vec<u8>> {
     match b.strip_prefix(MARK) {

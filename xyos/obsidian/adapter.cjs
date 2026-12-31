@@ -3,7 +3,7 @@
 // This is the only part coupled to XYOS desktop internals. Stop on incompatible versions.
 const path = require('node:path');
 const {createRequire} = require('node:module');
-const {randomBytes} = require('node:crypto');
+const {randomBytes,createHash} = require('node:crypto');
 const {project, requireState, valid} = require('./bridge.cjs');
 
 function modules(host) {
@@ -20,7 +20,7 @@ function modules(host) {
 }
 
 // Use the desktop's own permission-filtered batch query. No report, journal or AI context on refresh.
-async function collect(host, xy, lib, live) {
+async function collect(host, xy, lib, live, offline) {
     let scope;
     const reader=lib.brief(host, xy, {
         async selectRows(args) {
@@ -44,10 +44,14 @@ async function collect(host, xy, lib, live) {
         const candidates=[], blocks=[];
         const ranked=new Map([...data.running,...data.focus,...data.agenda.items].map((r,i)=>[r.id,i]));
         for(const [row,task] of trusted) {
-            if (!valid(row) || !allowed(task)) continue;
+            const refs=new Set();
+            if (!valid(row) || !allowed(task,p=>refs.add(p))) continue;
             const title=lib.privacy.taskTitle(task,task.raw_task || task,90);
             if (!title || title==='受保护的任务') continue;
             const item={...row,title,focus:data.focus.includes(row)};
+            if (offline && row.canOpen && typeof task.summary==='string' && task.summary.trim()===title) {
+                offline.push({item,raw:task.summary,refs:[...refs]});
+            }
             if (row.start && row.end) blocks.push(item);
             if (row.canOpen && (ranked.has(row.id) || row.canBring || row.canStart || row.canResume)) candidates.push(item);
         }
@@ -56,6 +60,35 @@ async function collect(host, xy, lib, live) {
         requireState(live());
         return {day,candidates,blocks};
     } finally { reader.close(); }
+}
+
+// The desktop stores this grant sealed to the Windows account. Only unmodified,
+// already screened plain titles may be taken from the database without Obsidian.
+function grant(host,xy,rows,day,targets) {
+    const {vault}=host.app;
+    const db=xy.data?.source?.('task')?.databaseFile;
+    if (xy.config?.task?.storage?.primary!=='database' || typeof db!=='string' || !db.endsWith('.sqlite')) return null;
+    const files=[],index=new Map(),allowed={};
+    function dependency(p) {
+        if (!index.has(p)) {
+            const file=vault.getAbstractFileByPath(p);
+            const stamp=file ? Math.floor(file.stat?.mtime) : null;
+            if (file && (file.extension!=='md'||!Number.isSafeInteger(stamp))) throw Error('Unknown dependency');
+            index.set(p,files.length);
+            files.push([p,stamp]);
+        }
+        return index.get(p);
+    }
+    const order=[...targets.values()].map(t=>t.row.id);
+    for(const {item,raw,refs} of rows) {
+        const digest=createHash('sha256').update(item.id+'\0'+raw).digest('hex');
+        allowed[digest]=[item.revision,order.indexOf(item.id),refs.map(dependency)];
+    }
+    const capture=xy.config?.captureDrafts || {};
+    const spec={v:1,day,root:vault.adapter.getBasePath(),config:vault.configDir,db,files,allowed,
+        ignored:vault.getConfig?.('userIgnoreFilters')||[],
+        capture:capture.enabled===false?null:capture.dir||'天机/收集'};
+    return Buffer.byteLength(JSON.stringify(spec))<=80000 ? spec : null;
 }
 
 function create(host,xy,lib,ui,active) {
@@ -104,17 +137,22 @@ function create(host,xy,lib,ui,active) {
             }
         } finally { sessions.delete(session); session.close(); }
     }
-    async function handle({op,text,key},connected) {
+    async function handle({op,text,key,local},connected) {
         const live=()=>ready() && connected();
         requireState(live());
         const day=now();
         syncDay(day);
         if (op==='read') {
             published.clear();
-            const value=await collect(host,xy,lib,live);
+            const rows=local?[]:null;
+            const value=await collect(host,xy,lib,live,rows);
             const {data,targets}=project(value,salt,pinned);
             requireState(value.day===day && live());
             published=targets;
+            if (local) {
+                try { data.local=grant(host,xy,rows,day,targets); }
+                catch { data.local=null; }
+            }
             return data;
         }
         if (op==='desk') {
@@ -148,4 +186,4 @@ function create(host,xy,lib,ui,active) {
         sessions.clear();
     }};
 }
-module.exports={create,modules,collect};
+module.exports={create,modules,collect,grant};

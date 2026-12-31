@@ -1,4 +1,5 @@
 //! Optional XYOS adapter. No connection at startup and no shadow copy of the task database.
+mod offline;
 use crate::app::{App, Tick};
 use crate::jobs::Msg;
 use crate::state::{Act, What};
@@ -48,6 +49,7 @@ struct Task {
 }
 #[derive(Default)]
 struct Snapshot {
+    offline: bool,
     tasks: Vec<Task>,
     blocks: Vec<Event>,
 }
@@ -66,11 +68,14 @@ impl Snapshot {
         if date(&v["day"])? != today {
             return None;
         }
-        let mut view = Self::default();
+        let mut view = Self { offline: v["offline"] == true, ..Self::default() };
         for t in v["tasks"].as_array()? {
             let key = t["key"].as_str()?;
             let timer = t["timer"].as_str()?;
             let kind = t["kind"].as_str()?;
+            if view.offline && (!timer.is_empty() || t["finish"] != false) {
+                return None;
+            }
             if view.tasks.len() >= 3 || !hex(key) || view.tasks.iter().any(|r| r.key == key) || !matches!(timer, "start" | "pause" | "") || !matches!(kind, "running" | "today" | "suggestion") {
                 return None;
             }
@@ -130,12 +135,27 @@ pub struct Reply {
 // The plugin publishes a short-lived random endpoint in this user's local profile.
 // Prove the server half before sending even a selected snippet. No arbitrary paths or URLs.
 fn exchange(dir: &Path, mut request: Value, cancel: &AtomicBool) -> Option<Value> {
+    // A missing listener permits local access. Never replay a request after
+    // a handshake, timeout, rejected request, or ambiguous transport failure.
+    let missing = |e: std::io::Error, q: &Value| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            offline::request(dir, q, cancel)
+        } else {
+            None
+        }
+    };
     let mut raw = String::new();
-    std::fs::File::open(dir.join("xyos-v1.endpoint")).ok()?.take(98).read_to_string(&mut raw).ok()?;
+    match std::fs::File::open(dir.join("xyos-v1.endpoint")) {
+        Ok(file) => file.take(98).read_to_string(&mut raw).ok()?,
+        Err(e) => return missing(e, &request),
+    };
     if raw.len() != 96 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let mut pipe = OpenOptions::new().read(true).write(true).security_qos_flags(0).open(format!(r"\\.\pipe\smooth-xyos-{}", &raw[..32])).ok()?;
+    let mut pipe = match OpenOptions::new().read(true).write(true).security_qos_flags(0).open(format!(r"\\.\pipe\smooth-xyos-{}", &raw[..32])) {
+        Ok(pipe) => pipe,
+        Err(e) => return missing(e, &request),
+    };
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut line = Vec::new();
     let mut welcomed = false;
@@ -179,6 +199,38 @@ fn exchange(dir: &Path, mut request: Value, cancel: &AtomicBool) -> Option<Value
     None
 }
 
+/// Installer/diagnostic entry point. No panel, navigation, task changes or content logging.
+pub fn check() -> i32 {
+    let dir = util::data_dir();
+    let enabled = || std::fs::read_to_string(dir.join("config.toml")).ok().and_then(|s| smooth_core::config::Config::changed(&s)).is_some_and(|c| c.home.xyos);
+    if !enabled() {
+        println!("XYOS disabled");
+        return 2;
+    }
+    let ticket = AtomicBool::new(false);
+    let q = json!({"v":1,"op":"read","local":true});
+    let today = Date::of(util::local_now());
+    let valid = |v: &Value| v["ok"] == true && Snapshot::parse(v, today).is_some();
+    let Some(value) = exchange(&dir, q.clone(), &ticket).filter(valid) else {
+        println!("XYOS unavailable");
+        return 1;
+    };
+    if !enabled() {
+        return 2;
+    }
+    if value["offline"] == true {
+        println!("XYOS local database OK");
+        return 0;
+    }
+    offline::remember(&dir, &value["local"], &ticket);
+    if !offline::request(&dir, &q, &ticket).is_some_and(|v| valid(&v)) {
+        println!("XYOS online only");
+        return 3;
+    }
+    println!("XYOS companion and local database OK");
+    0
+}
+
 fn draft(text: &str) -> Option<Value> {
     (!text.trim().is_empty() && text.len() <= 8192 && !text.contains('\0')).then(|| json!({"op":"draft","text":text}))
 }
@@ -186,6 +238,9 @@ impl App {
     pub fn xyos_reset(&mut self) {
         self.cancel(Tick::Xyos);
         self.st.xyos.clear();
+        if !self.st.cfg.home.xyos {
+            offline::forget(&util::data_dir());
+        }
         self.dirty |= topic::VIEW | topic::AGENDA | topic::LISTS;
     }
     pub fn xyos_refresh(&mut self) {
@@ -197,7 +252,7 @@ impl App {
     fn xyos_request(&self, action: Action) -> Option<(&'static str, Value)> {
         let st = &self.st;
         Some(match action {
-            Action::Read => ("read", json!({})),
+            Action::Read => ("read", json!({"local":true})),
             Action::Desk => ("desk", json!({})),
             Action::Stash(id) => {
                 let StashKind::Text(s) = &st.stash.items.iter().find(|i| i.id == id)?.kind else { return None };
@@ -246,7 +301,21 @@ impl App {
         let ticket = Arc::new(AtomicBool::new(false));
         self.st.xyos.pending = Some(ticket.clone());
         util::thread("xyos", move || {
-            let value = exchange(&util::data_dir(), request, &ticket);
+            let dir = util::data_dir();
+            let mut value = exchange(&dir, request, &ticket);
+            if op == "read" && !ticket.load(Ordering::Acquire) {
+                if let Some(v) = &value {
+                    if v["offline"] != true {
+                        if v["ok"] == true && Snapshot::parse(v, Date::of(util::local_now())).is_some() {
+                            offline::remember(&dir, &v["local"], &ticket);
+                        } else {
+                            offline::forget(&dir);
+                            // An older companion rejects the optional pairing field.
+                            value = exchange(&dir, json!({"op":"read","v":1}), &ticket);
+                        }
+                    }
+                }
+            }
             link.send(Msg::Xyos(Reply { ticket, op, value }));
         });
         self.dirty |= topic::VIEW;
@@ -265,6 +334,10 @@ impl App {
         } else {
             if ok.is_none() {
                 self.say("XYOS", label("未确认结果，请在逍遥 OS 核对后再试", "Unconfirmed. Check XYOS before retrying."));
+            } else if ok.is_some_and(|v| v["offline"] == true) {
+                if reply.op == "draft" && ok.is_some_and(|v| v["cancelled"] != true) {
+                    self.say("XYOS", label("已存入逍遥随手记草稿", "Saved a pending XYOS draft"));
+                }
             } else if matches!(reply.op, "start" | "pause") {
                 self.say("XYOS", if reply.op == "start" { label("已开始任务计时", "Task timer started") } else { label("已暂停任务计时", "Task timer paused") });
             } else {
@@ -283,17 +356,24 @@ pub fn draft_button(ui: &mut Ui, r: &mut Rect, action: Action) {
 pub fn draw(ui: &mut Ui, a: &mut Rect, h: f32) {
     let b = &ui.st.xyos;
     let mut header = a.cut_top(h);
+    let local = b.snapshot.as_ref().is_some_and(|s| s.offline);
     let title = if b.pending.is_some() {
         label("逍遥 · 连接中", "XYOS · Connecting")
     } else if b.snapshot.is_none() {
-        label("逍遥 · 未连接", "XYOS · Offline")
+        label("逍遥 · 请打开 Obsidian 连接", "XYOS · Open Obsidian to pair")
+    } else if local {
+        if b.count() == 0 {
+            label("逍遥 · 本机暂无重点", "XYOS · Local, no tasks")
+        } else {
+            label("逍遥 · 本机只读", "XYOS · Read only")
+        }
     } else if b.count() == 0 {
         label("逍遥 · 今日暂无重点", "XYOS · No tasks today")
     } else {
         label("逍遥 · 今日重点", "XYOS · Today")
     };
     ui.icon_button(header.cut_right(32.).center(28., 28.), g::REFRESH, label("刷新逍遥 OS", "Refresh XYOS"), Act::Xyos(Action::Read));
-    ui.button(header.cut_right(104.).center(100., 28.), None, label("执行工作台", "Open XYOS"), Kind::Quiet, Act::Xyos(Action::Desk));
+    ui.button(header.cut_right(104.).center(100., 28.), None, if local { label("打开逍遥", "Open XYOS") } else { label("执行工作台", "Open XYOS") }, Kind::Quiet, Act::Xyos(Action::Desk));
     ui.text(title, header.inset(7., 0.), 12.5, 600, ui.c.accent);
     let Some(view) = &b.snapshot else { return };
     for t in &view.tasks {
@@ -319,11 +399,18 @@ pub fn draw(ui: &mut Ui, a: &mut Rect, h: f32) {
 }
 
 /// Synthetic content for the existing offline --render path. Never reaches the companion.
-pub fn demo(day: Date) -> Bridge {
-    let value = json!({"day":day.key(),"tasks":[
+pub fn demo(day: Date, local: bool) -> Bridge {
+    let mut value = json!({"day":day.key(),"tasks":[
         {"title":label("校对报告","Review report"),"key":"a".repeat(32),"kind":"running","timer":"pause","finish":false},
         {"title":label("整理项目材料","Prepare materials"),"key":"b".repeat(32),"kind":"today","timer":"","finish":true}
     ],"blocks":[{"day":day.key(),"title":label("整理项目材料","Prepare materials"),"start":870,"end":900}]});
+    if local {
+        value["offline"] = json!(true);
+        for task in value["tasks"].as_array_mut().unwrap() {
+            task["timer"] = json!("");
+            task["finish"] = json!(false);
+        }
+    }
     Bridge { snapshot: Snapshot::parse(&value, day), pending: None }
 }
 
@@ -340,7 +427,7 @@ mod tests {
         assert!(!Config::default().home.xyos);
         assert!(!Config::changed("[home]\ntodo = true\n").unwrap().home.xyos);
         assert!(Config::changed("[home]\nxyos = true\n").unwrap().home.xyos);
-        let mut b = demo(Date::new(2026, 12, 31));
+        let mut b = demo(Date::new(2026, 12, 31), false);
         let ticket = Arc::new(AtomicBool::new(false));
         b.pending = Some(ticket.clone());
         assert_eq!(b.count(), 2);
@@ -375,12 +462,16 @@ mod tests {
         let draw = |s: &crate::state::State| easel.draw(s, ctx, (412., 160.), home::body);
         let native = draw(&st);
         st.cfg.home.xyos = true;
-        st.xyos = demo(day);
+        st.xyos = demo(day, false);
         assert_eq!(st.agenda(day).len(), 2);
         assert_eq!(st.count(day, 3), 2);
         let out = draw(&st);
         assert!(out.spots.iter().any(|x| matches!(x.act, Act::Xyos(Action::Task("pause", _)))));
         assert!(out.spots.iter().any(|x| matches!(x.act, Act::TodoDone(0))));
+        st.xyos = demo(day, true);
+        let offline = draw(&st);
+        assert!(offline.spots.iter().any(|x| matches!(x.act, Act::Xyos(Action::Task("detail", _)))));
+        assert!(!offline.spots.iter().any(|x| matches!(x.act, Act::Xyos(Action::Task("pause" | "start" | "finish", _)))));
         st.cfg.home.xyos = false;
         st.xyos.clear();
         assert_eq!(st.agenda(day).len(), 1);
@@ -388,6 +479,28 @@ mod tests {
         assert_eq!(st.todos[0].text, "Local");
         assert_eq!(st.own[0].title, "Lunch");
     }
+    #[test]
+    #[ignore = "Explicit read-only comparison with a running paired desktop. Does not change the live binding."]
+    fn compare_desktop() {
+        assert_eq!(std::env::var("XYOS_TEST_DESKTOP").as_deref(), Ok("compare"));
+        let dir = std::env::temp_dir().join(format!("xyos-{:?}", windows::core::GUID::new().unwrap()));
+        let cancel = AtomicBool::new(false);
+        let today = Date::of(util::local_now());
+        let query = json!({"v":1,"op":"read","local":true});
+        let response = exchange(&util::data_dir(), query.clone(), &cancel).unwrap();
+        let online = Snapshot::parse(&response, today).unwrap();
+        assert!(!online.offline);
+        offline::remember(&dir, &response["local"], &cancel);
+        let result = exchange(&dir, query, &cancel);
+        offline::forget(&dir);
+        std::fs::remove_dir(&dir).unwrap();
+        let local = Snapshot::parse(&result.unwrap(), today).unwrap();
+        assert!(local.offline);
+        println!("Online {} tasks, {} blocks. No endpoint {} tasks, {} blocks.", online.tasks.len(), online.blocks.len(), local.tasks.len(), local.blocks.len());
+        assert!(local.tasks.iter().map(|t| &t.title).eq(online.tasks.iter().map(|t| &t.title)));
+        assert!(local.blocks.iter().all(|b| online.blocks.iter().any(|a| a.start == b.start && a.end == b.end && a.title == b.title)));
+    }
+
     #[test]
     #[ignore = "Run with node xyos/tests/wire.cjs <path to smooth test binary>"]
     fn wire() {

@@ -7,9 +7,10 @@ const {fixture}=require('./fixture.cjs');
 const v=1, auth='a'.repeat(32);
 const processRequest=delta=>parse(JSON.stringify({v,auth,...delta}),auth);
 test('strict operations, no silent task creation, auth and size limits',()=>{
-    for(const obj of [{op:'create'},{op:'read',auth:'bad'},{op:'read',v:2},{op:'desk',path:'file'},{op:'draft',text:''},
+    for(const obj of [{op:'create'},{op:'read',auth:'bad'},{op:'read',v:2},{op:'read',local:1},{op:'start',key:auth,local:true},{op:'desk',path:'file'},{op:'draft',text:''},
         {op:'draft',text:'文'.repeat(2800)},{op:'start',key:'bad'},{op:'pause',key:auth,extra:'x'}])assert.throws(()=>processRequest(obj));
     assert.equal(processRequest({op:'draft',text:'one'}).text,'one');
+    assert.equal(processRequest({op:'read',local:true}).local,true);
 });
 test('limited, pinned, active first, deduplicated, no private fields or incomplete blocks',()=>{
     const candidates=Array.from({length:8},(_,n)=>({id:'fake-'+n,title:'Task '+n,revision:1,scheduled:'2027-01-01',status:'todo',notes:'hidden',running:n===4}));
@@ -52,5 +53,20 @@ linked('uses the XYOS visibility rules, cross-year schedule and native session',
         assert.deepEqual(f.writes,['start','pause']);
         f.close();
         await assert.rejects(read());
+    } finally { f.close(); }
+});
+
+linked('offline grants cover safe revisions and references only after explicit pairing',async()=>{
+    const f=fixture();
+    try {
+        assert.equal((await f.call({op:'read'})).local,undefined);
+        const {local}=await f.call({op:'read',local:true});
+        assert.equal(Object.keys(local.allowed).length,2);
+        assert.equal(local.files.length,2);
+        assert.doesNotMatch(JSON.stringify(local.allowed),/JUA-|任务示例|Later|private|hidden/);
+        assert.deepEqual(Object.values(local.allowed).map(item=>item[1]),[0,-1]);
+        f.rows[0].raw_task.meta_private=true;
+        const again=await f.call({op:'read',local:true});
+        assert.equal(Object.keys(again.local.allowed).length,1);
     } finally { f.close(); }
 });

@@ -33,6 +33,11 @@ module.exports = class SmoothCompanion extends Plugin {
             return this.controller;
         };
         this.stopped=false;
+        // Navigation only. Never accept a file, task, or write operation from a URL.
+        this.registerObsidianProtocolHandler('smooth-xyos',()=>this.app.workspace.onLayoutReady(async()=>{
+            try { if (active()) await current().handle({op:'desk'},active); }
+            catch { new Notice('请等逍遥 OS 就绪后打开统一执行工作台。'); }
+        }));
         this.addCommand({id:'select',name:'选择或取消今日展示任务',callback:async()=>{
             try { await current().select(); }
             catch { new Notice('请确认逍遥 OS 和任务模块已就绪。'); }

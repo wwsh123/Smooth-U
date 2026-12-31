@@ -31,11 +31,11 @@ function fixture() {
         },
         engine:{services:{dayPlanner:{readPlan:date=>({date,revision:1,capacityMinutes:120,bufferMinutes:10})}}}
     };
-    const xy={isInitialized:true,config:{task:{storage:{primary:'database'}}},task:{api},
+    const xy={isInitialized:true,data:{source:()=>({databaseFile:'Tasks/test.sqlite'})},config:{task:{storage:{primary:'database'}}},task:{api},
         utils:{date:()=>({toISODate:()=>today,toFormat:()=> '09:00',toMillis:()=>midnight+9*3600000,startOf:()=>({toMillis:()=>midnight})}),
             taskLink:{open:(_,task)=>opened.push(task.task_id)},entrypoints:{run:(_,id,params)=>drafts.push([id,params])}},
         jotter:{dailyReportStore:{ledger:{publishedRange:()=>[]}}}};
-    const vault={adapter:{getBasePath:()=>path.resolve(process.env.XYOS_TEST_PLUGIN || '.')},[Symbol.for('xy.kernel.lifecycle')]:{instance:xy}};
+    const vault={configDir:'.obsidian',getAbstractFileByPath:()=>null,adapter:{getBasePath:()=>path.resolve(process.env.XYOS_TEST_PLUGIN || '.')},[Symbol.for('xy.kernel.lifecycle')]:{instance:xy}};
     const host={app:{vault,metadataCache:{isUserIgnored:p=>p==='Tasks/hidden.md'}},manifest:{dir:'.'},openExecutionWorkbench:()=>({})};
     const ui={focus(){},saved(){},confirm(row,submit){confirmations.push({row,submit});}};
     const ctl=adapter.create(host,xy,adapter.modules(host),ui,()=>active);

@@ -17,9 +17,11 @@ const operations = new Set(['read', 'desk', 'draft', 'detail', 'start', 'pause',
 function parse(line, token) {
     const obj = JSON.parse(line);
     requireState(obj?.v === 1 && obj.auth === token && operations.has(obj.op));
-    const {op, key, text} = obj;
+    const {op, key, text, local} = obj;
     const keys = ['auth', 'v', 'op'];
-    if (op === 'draft') {
+    if (op === 'read' && local === true) {
+        keys.push('local');
+    } else if (op === 'draft') {
         requireState(typeof text === 'string' && text.trim() && !text.includes('\0') && Buffer.byteLength(text) <= 8192);
         keys.push('text');
     } else if (!['read', 'desk'].includes(op)) {
@@ -27,7 +29,7 @@ function parse(line, token) {
         keys.push('key');
     }
     requireState(Object.keys(obj).every(k => keys.includes(k)));
-    return {op, key, text};
+    return {op, key, text, local};
 }
 
 // An already listening companion in another vault must never be silently replaced.
@@ -108,7 +110,7 @@ const minutes = s => /^\d\d:\d\d$/.test(s) && +s.slice(0,2)<24 && +s.slice(3)<60
 const valid = t => t && !t.invalid && !t.archived && !t.waiting && !t.blocked && ['todo','doing'].includes(t.status)
     && Number.isSafeInteger(t.revision) && t.revision > 0 && typeof t.title === 'string' && t.title.trim() && t.title !== '受保护的任务';
 
-// Keys expire on restart, at midnight and on every task revision. No original IDs, notes or paths cross the pipe.
+// Keys expire on restart, at midnight and on every task revision. The interactive view has no original IDs, notes or paths.
 function project({day, candidates, blocks}, salt, pins) {
     const targets = new Map(), tasks = [], seen = new Set();
     const ordered = [...candidates.filter(t=>t.running), ...pins.map(id=>candidates.find(t=>t.id===id)),
