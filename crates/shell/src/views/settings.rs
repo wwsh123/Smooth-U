@@ -649,7 +649,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::Feeds => &["weather.units", "weather.air"],
-        Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
+        Page::Privacy => &["feeds.clipboard", "feeds.xy_corpus", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
         Page::About => &["general.updates"],
     }
 }
@@ -1605,10 +1605,18 @@ fn privacy(l: &mut List) {
     let st = l.ui.st;
     let cfg = &st.cfg;
     l.section(tr("What stays here"));
-    l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
+    if !crate::xyos::corpus::enabled(cfg) {
+        l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
+    }
     l.note(tr("Login codes are forgotten when Smooth U closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
     l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
     if cfg.feeds.clipboard {
+        l.toggle(
+            crate::xyos::label("逍遥 · 剪贴板数据库", "XYOS clipboard database"),
+            crate::xyos::label("需开启逍遥 OS。文本和来源写入库内 corpus.db，清空暂存区会保留库中历史。", "Needs XYOS. Save text and source in corpus.db. Clearing the stash keeps the archive."),
+            cfg.feeds.xy_corpus,
+            |c| c.feeds.xy_corpus ^= true,
+        );
         l.toggle(tr("Leave out keys and tokens"), tr("Text that looks like an access key or a private key is not remembered"), cfg.feeds.skip_secrets, |c| c.feeds.skip_secrets ^= true);
     }
     // Things can also be dragged there while copying is not remembered.

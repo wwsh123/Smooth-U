@@ -310,6 +310,7 @@ pub struct App {
     pub motion: Motion,
     pub run: Run,
     pub link: Link,
+    pub archive: crate::xyos::corpus::Archive,
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
@@ -542,6 +543,7 @@ impl App {
             st,
             motion: Motion::default(),
             run,
+            archive: Default::default(),
             link,
             rx,
             host,
@@ -650,6 +652,7 @@ impl App {
             a.after(Tick::Save, 1000);
         }
         crate::clips::sweep(&a.st.stash);
+        a.corpus_read("");
         a.look();
         a.windows();
         a.verify_logon = a.st.cfg.look.glass == Glass::Live && (run.logon || crate::install::normal_logon());
@@ -2083,6 +2086,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Msg::Xyos(reply) => self.xyos_reply(reply),
+            Msg::Corpus(reply) => self.corpus_reply(reply),
             Msg::Events(_, v) => {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
@@ -3209,6 +3213,9 @@ impl App {
             }
             What::Clips => self.open_clips(),
             What::Home | What::Calendar => {
+                if *w == What::Home {
+                    self.corpus_read("");
+                }
                 if self.st.cfg.home.xyos {
                     self.later(Tick::Xyos, 0);
                 }
@@ -3978,6 +3985,9 @@ impl App {
         if was == now {
             return;
         }
+        if crate::xyos::corpus::enabled(&was) != crate::xyos::corpus::enabled(&now) || was.feeds.remember != now.feeds.remember || was.feeds.forget_days != now.feeds.forget_days {
+            self.corpus_reset();
+        }
         if was.home.xyos != now.home.xyos || was.home.xy_suggestions != now.home.xy_suggestions || was.home.notifications != now.home.notifications {
             self.xyos_reset();
         }
@@ -4244,6 +4254,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.archive.finish();
         self.stop_tray_hover();
         jobs::stop_glass();
         smooth_compose::liquid_gpu::LiquidGpu::close();

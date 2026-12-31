@@ -209,6 +209,12 @@ fn save(binding: &Binding, day: Date, text: &str) -> Option<()> {
     result.ok()
 }
 
+/// The optional clipboard writer is limited to this one existing vault file, independent of the task DB.
+pub(super) fn corpus_file(dir: &Path) -> Option<PathBuf> {
+    let path = inside(&Binding::load(dir)?.root, "corpus.db")?;
+    path.is_file().then_some(path)
+}
+
 // Wake the paired vault only after an explicit AI click. No user text in the URI.
 pub(super) fn wake_editor(dir: &Path) -> Option<()> {
     let binding = Binding::load(dir)?;

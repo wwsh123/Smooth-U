@@ -145,7 +145,11 @@ impl App {
         self.keep_as(k, None);
     }
     fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
-        let gone = self.st.stash.push(k, util::now(), p);
+        let time = util::now();
+        if let StashKind::Text(text) = &k {
+            self.corpus_copy(text, time);
+        }
+        let gone = self.st.stash.push(k, time, p);
         self.forget_pictures(gone);
     }
     /// The list has changed, and these pictures are no longer in it.
@@ -221,6 +225,7 @@ impl App {
     }
     /// Another list: begin at its top.
     pub fn first_clip(&mut self) {
+        self.corpus_search();
         self.st.peek = false;
         self.st.clips.clear();
         self.list_clips();

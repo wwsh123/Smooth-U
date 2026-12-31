@@ -1,4 +1,4 @@
-//! Reading the databases of other programs, with the SQLite that comes with Windows.
+//! Windows SQLite. Existing consumers open read-only. Only the optional clipboard archive opens for update.
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -17,6 +17,8 @@ extern "system" {
     fn sqlite3_finalize(st: *mut c_void) -> c_int;
 }
 const READONLY: c_int = 1;
+const READWRITE: c_int = 2; // deliberately no SQLITE_OPEN_CREATE
+
 const ROW: c_int = 100;
 const DONE: c_int = 101;
 
@@ -25,10 +27,19 @@ pub struct Db(*mut c_void);
 
 impl Db {
     pub fn open(path: &Path) -> Option<Db> {
+        Self::open_as(path, READONLY)
+    }
+    pub(crate) fn update_corpus(path: &Path) -> Option<Db> {
+        if path.file_name()? != "corpus.db" || !path.is_file() {
+            return None;
+        }
+        Self::open_as(path, READWRITE)
+    }
+    fn open_as(path: &Path, flags: c_int) -> Option<Db> {
         let path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
         // It has to be closed even when opening it failed.
         let mut db = Db(null_mut());
-        let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, READONLY, null()) } == 0;
+        let ok = unsafe { sqlite3_open_v2(path.as_ptr(), &mut db.0, flags, null()) } == 0;
         ok.then_some(db)
     }
     /// Every value as text, nothing as an empty one. `arg` stands for `?1`. `None` when the
@@ -46,7 +57,19 @@ impl Db {
         let len = c_int::try_from(arg.len()).ok()?;
         self.query(sql, |st| unsafe { sqlite3_bind_text(st, 1, arg.as_ptr().cast(), len, None) == 0 })
     }
+    /// Parameters stay alive until finalize. Bound queries may also cap the size of clipboard previews.
+    pub(crate) fn bound(&self, sql: &CStr, args: &[&str], budget: usize) -> Option<Vec<Vec<String>>> {
+        self.run(sql, budget, |st| {
+            args.iter().enumerate().all(|(i, s)| {
+                let Ok(len) = c_int::try_from(s.len()) else { return false };
+                unsafe { sqlite3_bind_text(st, i as c_int + 1, s.as_ptr().cast(), len, None) == 0 }
+            })
+        })
+    }
     fn query(&self, sql: &CStr, bind: impl FnOnce(*mut c_void) -> bool) -> Option<Vec<Vec<String>>> {
+        self.run(sql, usize::MAX, bind)
+    }
+    fn run(&self, sql: &CStr, mut budget: usize, bind: impl FnOnce(*mut c_void) -> bool) -> Option<Vec<Vec<String>>> {
         let mut st = null_mut();
         let mut out = vec![];
         unsafe {
@@ -59,7 +82,14 @@ impl Db {
             }
             let end = loop {
                 match sqlite3_step(st) {
-                    ROW => out.push((0..sqlite3_column_count(st)).map(|i| text(st, i)).collect()),
+                    ROW => {
+                        let row: Vec<_> = (0..sqlite3_column_count(st)).map(|i| text(st, i)).collect();
+                        budget = budget.saturating_sub(row.iter().map(String::len).sum());
+                        out.push(row);
+                        if budget == 0 {
+                            break DONE;
+                        }
+                    }
                     end => break end,
                 }
             };

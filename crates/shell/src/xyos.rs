@@ -1,4 +1,5 @@
 //! Optional XYOS adapter. No connection at startup and no shadow copy of the task database.
+pub mod corpus;
 mod offline;
 pub mod suggestions;
 use crate::app::{App, Tick};

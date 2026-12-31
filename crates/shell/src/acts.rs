@@ -430,10 +430,12 @@ impl App {
                 self.forget_pictures(vec![]);
             }
             Act::StashDelete(id) => {
+                self.corpus_hide(Some(id));
                 let gone = self.st.stash.remove(id);
                 self.forget_pictures(gone);
             }
             Act::StashClear => {
+                self.corpus_hide(None);
                 let gone = self.st.stash.clear();
                 self.forget_pictures(gone);
             }

@@ -1104,6 +1104,8 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// Share eligible clipboard text with the existing corpus in the paired XYOS vault.
+    pub xy_corpus: bool,
     /// Leave out what looks like a key, a token or a private key.
     pub skip_secrets: bool,
     /// Days after which it is forgotten, except for what is kept; 0 for never.
@@ -1486,7 +1488,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS }
+        Self { github: String::new(), calendars: vec![], clipboard: true, xy_corpus: false, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS }
     }
 }
 

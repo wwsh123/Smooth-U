@@ -12,6 +12,7 @@ pub mod calendars;
 pub mod charge;
 pub mod clipboard;
 pub mod copilot;
+pub mod corpus;
 mod counters;
 pub mod desks;
 pub mod downloads;

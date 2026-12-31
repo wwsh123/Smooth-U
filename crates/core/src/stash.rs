@@ -52,6 +52,9 @@ pub struct Picture {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StashItem {
     pub id: u64,
+    /// A borrowed database row is never persisted as a second local history.
+    #[serde(skip)]
+    pub borrowed: bool,
     #[serde(default)]
     pub at: i64,
     #[serde(default)]
@@ -240,11 +243,16 @@ pub struct Stash {
     /// How many texts and files are kept, if not `OTHERS`. Takes effect with the next `push` or `tidy`.
     #[serde(skip)]
     pub most: Option<usize>,
+    /// Clearing this device's history must not delete the vault's evidence or undo itself on reload.
+    #[serde(default)]
+    pub corpus_cleared: i64,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub corpus_hidden: std::collections::BTreeMap<String, i64>,
 }
 
 /// Login codes are never written down, unless somebody pinned one.
 fn lasting<S: Serializer>(items: &[StashItem], s: S) -> Result<S::Ok, S::Error> {
-    s.collect_seq(items.iter().filter(|i| !i.passing()))
+    s.collect_seq(items.iter().filter(|i| !i.passing() && (!i.borrowed || i.pinned)))
 }
 
 impl Stash {
@@ -266,9 +274,10 @@ impl Stash {
             None => {
                 // The number may be missing in the file, and two things must not have the same.
                 self.next = self.items.iter().map(|i| i.id).fold(self.next, u64::max) + 1;
-                StashItem { id: self.next, at, pinned: false, kind, picture: None }
+                StashItem { id: self.next, at, pinned: false, kind, picture: None, borrowed: false }
             }
         };
+        new.borrowed = false;
         new.at = at;
         if let Some(p) = picture {
             new.picture = Some(Picture { shot: p.shot || new.shot(), ..p });
@@ -277,13 +286,60 @@ impl Stash {
         self.items.insert(0, new);
         self.trim(image)
     }
+    /// Overlay one bounded page from the vault. Local items retain their exact whitespace, IDs and pins.
+    /// Fetching a page must never evict a local image, file or unsaved clip.
+    pub fn overlay_texts(&mut self, rows: Vec<(String, i64)>, searching: bool) {
+        let mut old = std::collections::HashMap::new();
+        self.next = self.items.iter().map(|i| i.id).fold(self.next, u64::max);
+        self.items.retain_mut(|i| {
+            if i.borrowed && !i.pinned {
+                if let StashKind::Text(t) = &mut i.kind {
+                    old.insert(std::mem::take(t), i.id);
+                }
+                return false;
+            }
+            i.borrowed = false;
+            true
+        });
+        if rows.is_empty() {
+            return;
+        }
+        let mut left = self.most.unwrap_or(Self::OTHERS);
+        let mut local_times: Vec<_> = self.items.iter().filter(|i| !i.pinned && !i.is_image()).map(|i| i.at).collect();
+        local_times.sort_unstable_by(|a, b| b.cmp(a));
+        let mut seen: HashSet<String> = self
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                StashKind::Text(t) => Some(t.trim().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let mut bytes = Self::TEXT_BYTES;
+        for (text, at) in rows {
+            if left == 0 || !searching && local_times.get(left - 1).is_some_and(|&t| t >= at) {
+                break;
+            }
+            if text.trim().is_empty() || at <= self.corpus_cleared || text.len() as u64 > bytes || !seen.insert(text.trim().to_owned()) {
+                continue;
+            }
+            let id = old.remove(&text).unwrap_or_else(|| {
+                self.next += 1;
+                self.next
+            });
+            bytes -= text.len() as u64;
+            left -= 1;
+            self.items.push(StashItem { id, at, pinned: false, kind: StashKind::Text(text), picture: None, borrowed: true });
+        }
+        self.items.sort_by_key(|i| std::cmp::Reverse(i.at));
+    }
     /// Let go of the oldest ones of a kind while there are too many. The newest always stays.
     fn trim(&mut self, image: bool) -> Vec<String> {
         let most = self.most.unwrap_or(Self::OTHERS);
         let (most, bytes) = if image { (Self::pictures(most), Self::PICTURE_BYTES) } else { (most, Self::TEXT_BYTES) };
         let mut gone = vec![];
         loop {
-            let of: Vec<usize> = (0..self.items.len()).filter(|&i| !self.items[i].pinned && self.items[i].is_image() == image).collect();
+            let of: Vec<usize> = (0..self.items.len()).filter(|&i| !self.items[i].pinned && !self.items[i].borrowed && self.items[i].is_image() == image).collect();
             let sum: u64 = of.iter().map(|&i| self.items[i].weight()).sum();
             match of.last() {
                 Some(&last) if of.len() > 1 && (of.len() > most || sum > bytes) => gone.push(self.items.remove(last)),
@@ -494,7 +550,7 @@ mod tests {
     }
     #[test]
     fn knows_what_it_is() {
-        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None };
+        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None, borrowed: false };
         assert_eq!(of(text(" https://a.example/x \n")).link(), Some("https://a.example/x"));
         assert_eq!(of(text("see https://a.example/x")).link(), None);
         assert!(of(text("#7aa2f7")).color().is_some() && of(text("#7aa2f")).color().is_none() && of(text("#general")).color().is_none());
@@ -512,7 +568,7 @@ mod tests {
     }
     #[test]
     fn copied_web_links_have_case_insensitive_schemes() {
-        let of = |t: &str| StashItem { id: 1, at: 0, pinned: false, kind: text(t), picture: None };
+        let of = |t: &str| StashItem { id: 1, at: 0, pinned: false, kind: text(t), picture: None, borrowed: false };
         let urls = ["https://Example.com/Path?Q=A", "HTTPS://Example.com/Path?Q=A", "hTtP://Example.com/Path?Q=A"];
         for url in urls {
             assert_eq!(of(&format!(" {url} ")).link(), Some(url));
