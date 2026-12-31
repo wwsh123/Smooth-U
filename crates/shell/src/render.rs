@@ -70,6 +70,9 @@ pub fn run(args: &[String]) -> Result<()> {
         if st.cfg.home.oclock {
             st.rest.left = st.cfg.home.work_minutes as u32 * 60 - 367;
             st.rest.worked = 367;
+            if let Some(delay) = val("delay").and_then(|v| v.parse().ok()) {
+                st.rest.set_delay(delay);
+            }
         }
         st.colour(st.pal.dark, st.accent);
         if !st.cfg.status.names_keyboard(&[1, 2]) {

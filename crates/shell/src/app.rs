@@ -3992,7 +3992,7 @@ impl App {
         if was == now {
             return;
         }
-        if was.home.oclock != now.home.oclock || was.home.xyos != now.home.xyos {
+        if was.home.oclock != now.home.oclock || was.home.oclock_running != now.home.oclock_running || was.home.xyos != now.home.xyos {
             self.oclock_setup();
         }
         if crate::xyos::corpus::enabled(&was) != crate::xyos::corpus::enabled(&now) || was.feeds.remember != now.feeds.remember || was.feeds.forget_days != now.feeds.forget_days {

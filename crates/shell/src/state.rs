@@ -212,6 +212,7 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Seek,
+    BreakDelay,
     HideDelay,
     ShadowX,
     ShadowY,

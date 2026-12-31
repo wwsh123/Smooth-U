@@ -7,13 +7,13 @@ use self::card::{Card, Mode};
 use self::clock::{Context, Phase, Why};
 use crate::app::{App, Tick};
 use crate::jobs::Msg;
-use crate::state::{Act, What};
-use crate::ui::{Kind, Ui};
+use crate::state::{Act, Slide, What};
+use crate::ui::{Kind, Role, Ui};
 use crate::views::topic;
 use crate::xyos::label;
-pub use clock::Clock;
+pub use clock::{Clock, MAX_DELAY};
 use smooth_compose::Gfx;
-use smooth_core::Rect;
+use smooth_core::{rect, Rect};
 use smooth_platform::{privacy, util, wins};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -77,7 +77,7 @@ impl Controller {
 impl App {
     pub fn oclock_setup(&mut self) {
         self.breaks.forget();
-        if !self.st.cfg.home.oclock {
+        if !self.st.cfg.home.oclock || !self.st.cfg.home.oclock_running {
             self.oclock_stop();
             return;
         }
@@ -88,6 +88,7 @@ impl App {
             self.breaks.hotkey = unsafe { RegisterHotKey(Some(util::hwnd(self.link_host())), HOTKEY, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_F12.0 as u32).is_ok() };
             self.breaks.enabled = true;
             self.st.rest = Clock::default();
+            self.st.rest.left = self.st.cfg.home.work_minutes as u32 * 60;
         }
         self.after(Tick::Oclock, 0);
     }
@@ -308,39 +309,134 @@ impl App {
     }
 }
 
+pub const HOME_HEIGHT: f32 = 78.;
+fn thumb_width(track: Rect) -> f32 {
+    if track.h < 24. {
+        114.
+    } else {
+        148.
+    }
+}
+
+/// Map the pointer's initial grip to the handle's range of motion. A click
+/// elsewhere on the track places its center there, clamped to either end.
+pub fn delay_range(track: Rect, value: f32, x: f32) -> Rect {
+    let thumb = thumb_width(track);
+    let travel = (track.w - thumb).max(1.);
+    let grip = x - track.x - travel * value;
+    let offset = if (0.0..=thumb).contains(&grip) { grip } else { thumb * 0.5 };
+    rect(track.x + offset, track.y, travel, track.h)
+}
+
+impl App {
+    pub fn delay_break(&mut self, v: f32) {
+        if !self.breaks.enabled || !v.is_finite() {
+            return;
+        }
+        let before = self.st.rest.delay();
+        self.st.rest.set_delay((v.clamp(0., 1.) * clock::MAX_DELAY as f32).round() as u32);
+        if self.st.rest.delay() != before {
+            self.dirty |= topic::TIMER;
+            if self.st.rest.delay() == 0 || self.breaks.windows.mode() == Some(Mode::Warn) {
+                self.after(Tick::Oclock, 0);
+            }
+        }
+    }
+}
+
 pub fn home(ui: &mut Ui, mut a: Rect) {
     let c = &ui.st.rest;
+    let colors = ui.c;
+    let running = ui.st.cfg.home.oclock_running;
     ui.card(a);
-    a = a.inset(10., 6.);
-    let start = a.cut_right(88.);
-    a.cut_right(6.);
-    let journal = a.cut_right(72.);
-    a.cut_right(6.);
-    let title = if c.paused {
-        label("休息已暂停", "Paused").to_string()
-    } else if c.why == Why::Presentation || c.why == Why::Meeting {
-        label("休息暂缓", "Deferred").to_string()
+    a = a.inset(10., 7.);
+    let compact = running && a.h <= 30.;
+    let mut row = a.cut_top(30.);
+    let switch = row.cut_left(46.);
+    ui.toggle(switch, 2., 12., running, label("休息提醒", "Break reminders"), Act::Set(std::rc::Rc::new(|cfg| cfg.home.oclock_running ^= true)));
+    row.cut_left(8.);
+    if !running {
+        ui.text(label("休息提醒已停止", "Break reminders off"), row, 13.5, 600, colors.text);
+        return;
+    }
+    let start = row.cut_right(82.);
+    row.cut_right(6.);
+    let journal = row.cut_right(58.);
+    row.cut_right(6.);
+    let worked = format!("{}  {:02}:{:02}", label("已工作", "Worked"), c.worked / 60, c.worked % 60);
+    if compact {
+        ui.text(&worked, rect(row.x + 3., row.y - 6., row.w, 17.), 12., 600, colors.text);
+        a = rect(row.x, row.y + 12., row.w, 22.);
     } else {
-        format!("{}  {}", label("休息", "Break"), c.display())
-    };
-    ui.text(&title, a.cut_top(17.), 13., 600, ui.c.text);
-    ui.text(c.why.text(), a, 11.5, 400, ui.c.dim);
+        ui.text(&worked, row, 13.5, 600, colors.text);
+        a.cut_top(4.);
+    }
     let note = if c.pending {
         label("写入中", "Saving")
     } else if c.noted {
         label("草稿", "Draft")
     } else {
-        label("心得", "Journal")
+        label("心得", "Notes")
     };
     ui.button(journal, None, note, Kind::Normal, Act::Oclock(Command::Status));
     ui.button(start, None, label("现在休息", "Break now"), Kind::Normal, Act::Oclock(Command::Start));
+    if !c.adjustable() {
+        let text = if c.resting() { format!("{}  {}", label("休息中", "On break"), c.display()) } else { c.why.text().to_owned() };
+        ui.text(&text, a.inset(4., 0.), 12.5, 500, colors.dim);
+        return;
+    }
+    let v = c.delay() as f32 / clock::MAX_DELAY as f32;
+    let track = a;
+    let thumb = thumb_width(track);
+    let radius = track.h / 2.;
+    ui.plate(track, radius, colors.well);
+    let x = (track.w - thumb) * v;
+    let chip = rect(track.x + x, track.y, thumb, track.h);
+    let eta = if c.phase == Phase::Warn {
+        format!("{}  {}", label("即将休息", "Starting"), c.display())
+    } else {
+        format!("{}  {}  {}", label("预计", "Break in"), c.display(), label("后休息", ""))
+    };
+    if compact {
+        let side = if v < 0.5 { rect(chip.right(), track.y, track.right() - chip.right(), track.h) } else { rect(track.x, track.y, x, track.h) };
+        let by = if c.delay() == 0 { label("右拖延长", "Drag").to_owned() } else { format!("+{}m", c.delay()) };
+        ui.center(&by, side, 10.5, 500, colors.dim);
+    } else if c.delay() == 0 {
+        let mut tail = rect(chip.right() + 9., track.y, track.w - thumb - 19., track.h);
+        let hint = tail.cut_right(91.);
+        ui.right(label("右拖延长", "Drag to delay"), hint, 12., 500, colors.dim);
+        if c.why != Why::Normal {
+            ui.text(c.why.text(), tail, 11.5, 400, colors.dim);
+        }
+    } else {
+        let space = if v < 0.5 { rect(chip.right() + 6., track.y, track.right() - chip.right() - 12., track.h) } else { rect(track.x + 6., track.y, x - 12., track.h) };
+        let extra = format!("{} {} {}", label("已延长", "Added"), c.delay(), label("分钟", "min"));
+        ui.center(&extra, space, 12., 600, colors.accent);
+    }
+    ui.p.fill(chip, radius, colors.accent);
+    let mut inside = chip.inset(if compact { 3. } else { 9. }, 0.);
+    if !compact {
+        let grip = inside.cut_right(13.);
+        for dx in [-2., 2.] {
+            for dy in [-4., 0., 4.] {
+                ui.p.circle(grip.cx() + dx, grip.cy() + dy, 1., colors.on_accent.alpha(0.85));
+            }
+        }
+    }
+    ui.center(&eta, inside, if compact { 11. } else { 12.5 }, 600, colors.on_accent);
+    let spot = ui.spot(track, label("延长本轮工作时间", "Delay this break"), 15., Act::Slide(Slide::BreakDelay));
+    spot.role = Role::Slider;
+    spot.glow = None;
+    spot.value = v;
+    spot.detail = format!("{eta} · +{} {}", c.delay(), label("分钟", "min"));
+    spot.tip = Some(label("右拖最多延长 30 分钟，拖回最左端恢复动态安排", "Drag up to 30 min. Move back to zero for automatic timing.").into());
 }
 
 /// No screen contents, task names, draft data or simulated rest.
 pub fn check() -> i32 {
     let dir = util::data_dir();
     let cfg = smooth_core::config::Config::load(&dir.join("config.toml"));
-    if !cfg.home.oclock {
+    if !cfg.home.oclock || !cfg.home.oclock_running {
         println!("oclock off");
         return 2;
     }
@@ -379,4 +475,55 @@ pub fn preview(gfx: &Gfx, name: &str, scale: f32) -> windows::core::Result<(u32,
     };
     let frame = card.paint(gfx, mode, scale)?;
     Ok((frame.w as u32, frame.h as u32, frame.pixels))
+}
+
+#[cfg(test)]
+mod controls {
+    use super::*;
+    use crate::ui::tests::{screen, state, Easel};
+
+    #[test]
+    fn drag_preserves_grip_even_at_handle_edges() {
+        for track in [rect(-240., 18., 400., 30.), rect(330., 10., 194., 22.)] {
+            let thumb = thumb_width(track);
+            for v in [0., 0.4, 1.] {
+                for grip in [1., thumb / 2., thumb - 1.] {
+                    let x = track.x + (track.w - thumb) * v + grip;
+                    let range = delay_range(track, v, x);
+                    assert!(((x - range.x) / range.w - v).abs() < 0.0001);
+                    assert_eq!(((range.right() - range.x) / range.w * MAX_DELAY as f32).round(), 30.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stop_keeps_a_working_switch_and_restarting_keeps_the_baseline() {
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.home.oclock = true;
+        st.rest.left = 2300;
+        st.rest.worked = 100;
+        st.rest.set_delay(10);
+        let before = st.cfg.clone();
+        let draw = |st: &crate::state::State, h| easel.draw(st, screen(900.), (420., h), |ui| home(ui, rect(0., 0., 420., h)));
+        for h in [HOME_HEIGHT, 44.] {
+            let out = draw(&st, h);
+            let slider = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::BreakDelay))).unwrap();
+            assert!(slider.detail.contains("48:20"));
+            assert!((slider.value - 1. / 3.).abs() < 0.0001);
+            assert!(slider.r.bottom() <= h);
+            assert!(out.spots.iter().any(|s| matches!(s.role, Role::Toggle(true))));
+        }
+        let out = draw(&st, HOME_HEIGHT);
+        let Act::Set(toggle) = &out.spots[0].act else { panic!() };
+        toggle(&mut st.cfg);
+        let off = draw(&st, 44.);
+        assert_eq!(off.spots.len(), 1);
+        assert!(matches!(off.spots[0].role, Role::Toggle(false)));
+        assert!(st.cfg.home.oclock && !st.cfg.home.oclock_running);
+        let Act::Set(start) = &off.spots[0].act else { panic!() };
+        start(&mut st.cfg);
+        assert_eq!(st.cfg, before);
+    }
 }

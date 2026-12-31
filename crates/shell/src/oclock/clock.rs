@@ -72,6 +72,8 @@ impl Context {
     }
 }
 
+pub const MAX_DELAY: u32 = 30;
+
 #[derive(Default)]
 pub struct Clock {
     pub phase: Phase,
@@ -85,6 +87,10 @@ pub struct Clock {
     last: Option<u64>,
     goal: u32,
     snooze: u32,
+    // Snapshot the estimated active-time deadline when first dragged. Never
+    // accumulate per-pointer deltas or write this one-cycle choice to config.
+    anchor: Option<u32>,
+    delay: u32,
     grace: u32,
     busy: bool,
     away_secs: u32,
@@ -100,7 +106,36 @@ impl Clock {
     pub fn reset(&mut self) {
         *self = Self { paused: self.paused, last: self.last, noted: self.noted, pending: self.pending, ..Self::default() };
     }
+    pub fn delay(&self) -> u32 {
+        self.delay
+    }
+    pub fn adjustable(&self) -> bool {
+        !self.paused && !self.resting() && !matches!(self.why, Why::Presentation | Why::Meeting)
+    }
+    pub fn set_delay(&mut self, minutes: u32) {
+        let minutes = minutes.min(MAX_DELAY);
+        if !self.adjustable() || minutes == self.delay {
+            return;
+        }
+        let initial = if self.phase == Phase::Warn { self.worked } else { self.worked + self.left };
+        let anchor = *self.anchor.get_or_insert(initial);
+        self.delay = minutes;
+        self.goal = anchor + minutes * 60;
+        self.left = self.goal.saturating_sub(self.worked);
+        self.phase = Phase::Work;
+        if minutes == 0 {
+            self.anchor = None;
+            self.why = Why::Normal;
+        } else {
+            self.why = Why::Later;
+        }
+        if self.left > 120 {
+            self.announced = false;
+        }
+    }
     pub fn postpone(&mut self, seconds: u32) {
+        self.anchor = None;
+        self.delay = 0;
         self.phase = Phase::Work;
         self.paused = false;
         self.snooze = self.worked + seconds;
@@ -128,6 +163,9 @@ impl Clock {
         let margin = (work / 4).min(600);
         let early = work - margin;
         let late = work + margin;
+        if let Some(anchor) = self.anchor {
+            return (anchor + self.delay * 60, Why::Later);
+        }
         if self.snooze > 0 {
             return (self.snooze, Why::Later);
         }
@@ -179,7 +217,9 @@ impl Clock {
         if c.away || c.idle >= 120 {
             self.phase = Phase::Work;
             self.why = Why::Idle;
-            self.left = if self.snooze > 0 {
+            self.left = if let Some(anchor) = self.anchor {
+                anchor + self.delay * 60
+            } else if self.snooze > 0 {
                 self.snooze
             } else if self.goal > 0 {
                 self.goal
@@ -315,6 +355,45 @@ mod tests {
         assert_eq!((clock.why, clock.phase), (Why::Presentation, Phase::Work));
         step(&mut clock, 4, Context::default());
         assert_eq!((clock.phase, clock.left), (Phase::Warn, 15));
+    }
+    #[test]
+    fn drag_is_absolute_for_one_cycle_and_preserves_elapsed_time() {
+        let mut clock = active(99);
+        step(&mut clock, 1, Context::default());
+        assert_eq!((clock.worked, clock.left), (100, 2300));
+        clock.set_delay(5);
+        clock.set_delay(15);
+        assert_eq!((clock.worked, clock.left, clock.delay()), (100, 3200, 15));
+        step(&mut clock, 2, Context { running: true, ..Default::default() });
+        assert_eq!((clock.worked, clock.left), (101, 3199));
+        clock.set_delay(6);
+        assert_eq!(clock.left, 2659);
+        clock.set_delay(90);
+        assert_eq!(clock.delay(), MAX_DELAY);
+        clock.set_delay(0);
+        step(&mut clock, 3, Context { running: true, ..Default::default() });
+        assert_eq!((clock.why, clock.left), (Why::Task, 2598));
+        clock.set_delay(8);
+        clock.reset();
+        assert_eq!((clock.worked, clock.delay()), (0, 0));
+    }
+    #[test]
+    fn drag_respects_warning_idle_and_protection() {
+        let mut clock = active(2399);
+        step(&mut clock, 1, Context::default());
+        assert_eq!(clock.phase, Phase::Warn);
+        clock.set_delay(10);
+        assert_eq!((clock.phase, clock.left), (Phase::Work, 600));
+        step(&mut clock, 2, Context { idle: 150, ..Default::default() });
+        assert_eq!(clock.left, 600);
+        step(&mut clock, 3, Context { presenting: true, ..Default::default() });
+        clock.set_delay(1);
+        assert_eq!((clock.why, clock.delay()), (Why::Presentation, 10));
+        step(&mut clock, 4, Context { idle: 601, ..Default::default() });
+        assert_eq!((clock.delay(), clock.left), (0, 2400));
+        clock.start(300, true);
+        clock.set_delay(20);
+        assert_eq!((clock.phase, clock.left), (Phase::Rest, 300));
     }
     #[test]
     fn emergency_delay_is_active_time() {

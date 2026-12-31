@@ -607,6 +607,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.calendar",
             "home.focus_minutes",
             "home.oclock",
+            "home.oclock_running",
             "home.work_minutes",
             "home.rest_minutes",
             "home.break_minutes",
@@ -1271,6 +1272,11 @@ fn home(l: &mut List) {
         cfg.home.oclock,
         |c| c.home.oclock ^= true,
     );
+    if cfg.home.oclock {
+        l.toggle(label("休息提醒", "Break reminders"), label("也可在主页启停，停止后重新计时", "Also on Home. Stopping resets this cycle."), cfg.home.oclock_running, |c| {
+            c.home.oclock_running ^= true
+        });
+    }
     l.pick(label("工作基准", "Work baseline"), tr("Minutes"), picks!(cfg.home.work_minutes, home.work_minutes; "25"=>25,"40"=>40,"50"=>50,"60"=>60));
     l.pick(label("休息基准", "Break baseline"), tr("Minutes"), picks!(cfg.home.rest_minutes, home.rest_minutes; "3"=>3,"5"=>5,"10"=>10,"15"=>15));
     l.section(tr("Calendar"));

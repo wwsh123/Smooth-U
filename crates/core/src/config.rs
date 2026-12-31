@@ -1010,6 +1010,8 @@ pub struct Home {
     pub calendar: bool,
     pub focus_minutes: i64,
     pub oclock: bool,
+    /// Stop the timer without hiding its Home switch.
+    pub oclock_running: bool,
     pub work_minutes: i64,
     pub rest_minutes: i64,
     /// The break that starts by itself afterwards; 0 for none.
@@ -1416,6 +1418,7 @@ impl Default for Home {
             calendar: true,
             focus_minutes: 25,
             oclock: false,
+            oclock_running: true,
             work_minutes: 40,
             rest_minutes: 5,
             break_minutes: 0,
