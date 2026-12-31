@@ -1,5 +1,6 @@
 //! Optional sensor readings. Never treat an ACPI zone or a drive threshold as a current temperature.
 mod hwinfo;
+mod libre;
 use super::{drive, fixed, query};
 use std::mem::offset_of;
 use std::time::{Duration, Instant};
@@ -24,8 +25,15 @@ impl Temperatures {
     }
 }
 
+#[derive(Default, Debug, PartialEq)]
+struct Readings {
+    pub cpu: Option<f32>,
+    pub memory: Option<f32>,
+}
+
 #[derive(Default)]
 pub(super) struct Thermometer {
+    libre: libre::Client,
     disks: Option<(Instant, Vec<DriveTemperature>)>,
 }
 
@@ -35,7 +43,12 @@ impl Thermometer {
         if self.disks.as_ref().is_none_or(|(last, _)| now.duration_since(*last) >= Duration::from_secs(15)) {
             self.disks = Some((now, by_device(fixed().into_iter().filter_map(|l| Some((l, drive(l)?))), read_drive)));
         }
-        let values = hwinfo::read().unwrap_or_default();
+        let mut values = self.libre.read(now).unwrap_or_default();
+        if values.cpu.is_none() || values.memory.is_none() {
+            let other = hwinfo::read().unwrap_or_default();
+            values.cpu = values.cpu.or(other.cpu);
+            values.memory = values.memory.or(other.memory);
+        }
         Temperatures { memory: values.memory, cpu: values.cpu, drives: self.disks.as_ref().unwrap().1.clone() }
     }
 }

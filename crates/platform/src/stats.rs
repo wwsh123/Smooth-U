@@ -89,6 +89,22 @@ pub struct Sampler {
     thermometer: temperatures::Thermometer,
 }
 
+/// For one-shot diagnostics only. Give a cold sensor service time to initialize and CPU usage a baseline.
+/// The live bar always uses the nonblocking sampler instead.
+pub fn temperature_snapshot() -> Stats {
+    let mut sampler = Sampler::default();
+    let ask = Ask { temperatures: true, ..Default::default() };
+    let mut stats = sampler.sample(&ask);
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(400));
+        stats = sampler.sample(&ask);
+        if stats.temperatures.cpu.is_some() {
+            break;
+        }
+    }
+    stats
+}
+
 fn ft(t: FILETIME) -> u64 {
     (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
 }

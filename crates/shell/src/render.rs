@@ -151,11 +151,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.left = vec![Island::Cpu, Island::Memory, Island::Disk];
             st.cfg.bar.meters = smooth_core::config::Meters::Compact;
             st.cfg.bar.temperatures = Showing::Bar;
-            let mut sampler = os::stats::Sampler::default();
-            let ask = os::stats::Ask { temperatures: true, ..Default::default() };
-            sampler.sample(&ask);
-            std::thread::sleep(Duration::from_millis(400));
-            st.stats = sampler.sample(&ask);
+            st.stats = os::stats::temperature_snapshot();
             return Some(vec![]);
         }
         "bar-rings" | "bar-rings-max" | "bar-rings-charging" | "bar-rings-low" | "bar-meters" | "bar-temperatures" | "bar-temperatures-missing" => {

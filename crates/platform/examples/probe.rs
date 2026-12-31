@@ -90,11 +90,7 @@ fn main() {
                 let _ = tx.send(power::Cmd::Refresh);
                 wait(2500);
             }
-            "temperatures" => {
-                let mut s = stats::Sampler::default();
-                let ask = stats::Ask { temperatures: true, ..Default::default() };
-                println!("{:?}", s.sample(&ask).temperatures);
-            }
+            "temperatures" => println!("{:?}", stats::temperature_snapshot().temperatures),
             "stats" => {
                 let mut s = stats::Sampler::default();
                 let ask = stats::Ask { disks: true, disk_activity: true, gpu: true, celsius: true, ..Default::default() };

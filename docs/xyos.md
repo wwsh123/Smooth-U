@@ -26,8 +26,9 @@
 
 - CPU、内存上排是使用率，下排是温度。温度带度数符号，沿用天气的摄氏或华氏设置。无数据时显示短横线。图标内模式优先于单行样式和磁盘的空间、活动率选项。
 - 硬盘上下两行依次对应前两块有固定盘符的物理盘，按系统磁盘编号排序。同一块盘的多个分区只占一行。悬停查看盘符对应关系，点击查看各卷容量、活动率和温度。每 15 秒查询一次 Windows [设备温度接口](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-storage_temperature_info)，读取传感器 0。硬盘无需其他软件。
-- CPU 和内存从本机 [HWiNFO](https://www.hwinfo.com/download/) 已开启的传感器共享内存读取。打开「传感器」，在设置中勾选「共享内存支持」（Shared Memory Support），保持传感器窗口运行或最小化。[免费版的共享时间为 12 小时](https://www.hwinfo.com/licenses/)，到期后须在 HWiNFO 内手动重新启用。程序不包含、不启动 HWiNFO，也不自行安装驱动。
-- 优先显示 CPU Package，部分处理器使用 Tctl/Tdie、芯片平均或核心温度。内存取明确标记的内存模块读数中的最高值。部分板载内存没有独立温度读数。显存温度、ACPI 温区、内存供电和主板温度不会代替内存温度。共享内存关闭或数据过期后，缺失的读数会恢复为短横线。
+- CPU 和内存优先从可选的 [Smooth U Sensors](../sensors/README.md) 获取。该服务使用 [LibreHardwareMonitorLib](https://www.nuget.org/packages/LibreHardwareMonitorLib/0.9.6) 和电脑已有的 [PawnIO](https://pawnio.eu/)。安装一次后，无须运行监控软件或定时重开共享内存。任务栏保持普通权限，关闭「硬件温度」会断开订阅。最后一个本机客户端断开后，服务停止采集并待机。
+- 兼容已有的 [HWiNFO](https://www.hwinfo.com/download/) 传感器共享内存。仅在对应读数缺失时尝试读取，Smooth U 不会启动它。两种来源都不可用时，硬盘温度和使用率显示仍可工作。
+- 优先显示 CPU Package，部分处理器使用 Tctl/Tdie、芯片平均或核心温度。内存取明确标记的内存模块读数中的最高值。部分板载内存没有独立温度读数。显存温度、ACPI 温区、内存供电和主板温度不会代替内存温度。所有来源都缺少有效读数时显示短横线。
 - 开发时可运行 `cargo run -p smooth-platform --example probe -- temperatures`，仅输出温度和对应盘符。使用 `smooth --render bar-temperatures-live preview.png light screen=500x720 scale=2` 可用本机读数预览三枚图标。
 
 ## 从通知中建议待办或日程

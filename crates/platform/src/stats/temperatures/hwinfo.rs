@@ -1,4 +1,5 @@
 //! Read published temperatures from HWiNFO's local SM2 interface. Nothing is started or configured here.
+use super::Readings;
 use windows::core::{w, Owned};
 use windows::Win32::Foundation::{HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ};
@@ -6,12 +7,6 @@ use windows::Win32::System::Threading::{OpenMutexW, ReleaseMutex, WaitForSingleO
 
 const HEADER: usize = 44;
 const LIMIT: usize = 8 * 1024 * 1024;
-
-#[derive(Default, Debug, PartialEq)]
-pub(super) struct Readings {
-    pub cpu: Option<f32>,
-    pub memory: Option<f32>,
-}
 
 fn copy(map: HANDLE, bytes: &mut [u8]) -> Option<()> {
     // Ask Windows to check the requested extent, including when a publisher changes the layout.
