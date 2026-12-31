@@ -144,7 +144,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
-        "bar-rings" | "bar-rings-max" | "bar-rings-charging" | "bar-rings-low" => {
+        "bar-rings" | "bar-rings-max" | "bar-rings-charging" | "bar-rings-low" | "bar-meters" => {
             use smooth_core::config::{Count, Detail, DiskShows, Meters, Percentage};
             let max = name == "bar-rings-max";
             st.cfg.bar.order.clear();
@@ -175,7 +175,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             plan.windows[0].used = if max { 100.0 } else { 31.0 };
             plan.windows[1].used = 0.0;
             st.cfg.ai.accounts = [(plan.id.clone(), Showing::Bar)].into_iter().collect();
-            if max {
+            if name == "bar-meters" {
+                st.cfg.bar.left = vec![Island::Memory, Island::Cpu, Island::Gpu, Island::Disk, Island::Network, Island::Ai, Island::Github];
+                st.cfg.bar.disk = DiskShows::Activity;
+                plan.windows.truncate(1);
+            } else if max {
                 st.cfg.bar.left.extend([Island::Gpu, Island::Disk]);
                 st.cfg.bar.disk = DiskShows::Activity;
             } else {
@@ -993,9 +997,14 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                     Edge::Top | Edge::Left => (0.0, 0.0),
                 };
                 let sunk = edge.inward(if whole { -layout::sink(st) } else { 0.0 });
+                let bands = if whole { vec![] } else { layout::meter_bands(&st.cfg.bar, &all, None) };
+                for band in &bands {
+                    let r = band.rect.offset(cut.0 + sunk.0, cut.1 + sunk.1);
+                    glass(p, st, r, views::radius(st, &What::Island(band.cells[0]), (r.w, r.h)));
+                }
                 for (i, r) in &all {
                     let (r, what) = (r.offset(cut.0 + sunk.0, cut.1 + sunk.1), What::Island(*i));
-                    if !whole || edge.turn((r.w, r.h)).1 > views::bar::PILL_H {
+                    if !bands.iter().any(|b| b.cells.contains(i)) && (!whole || edge.turn((r.w, r.h)).1 > views::bar::PILL_H) {
                         glass(p, st, r, views::radius(st, &what, (r.w, r.h)));
                     }
                     view(p, st, ctx, &what, r, 0.0);

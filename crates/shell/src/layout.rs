@@ -32,6 +32,41 @@ pub fn mirrored(st: &State) -> bool {
     st.rtl && !st.cfg.bar.edge.upright()
 }
 
+pub fn join(bar: &Bar, a: Island, b: Island) -> bool {
+    if !bar.group_meters || !a.shares_meter_glass() || !b.shares_meter_glass() {
+        return false;
+    }
+    bar.zone(a).is_some_and(|zone| Some(zone) == bar.zone(b) && (zone != Zone::Middle || bar.position(a) == bar.position(b)))
+}
+
+/// A shared pane only covers touching cells. Open panels and dragged cells keep their own glass.
+pub struct MeterBand {
+    pub cells: Vec<Island>,
+    pub rect: Rect,
+}
+
+pub fn meter_bands(bar: &Bar, row: &[(Island, Rect)], held: Option<Island>) -> Vec<MeterBand> {
+    let mut bands = vec![];
+    if !bar.group_meters {
+        return bands;
+    }
+    let touches = |(a, r): (Island, Rect), (b, s): (Island, Rect)| {
+        if held == Some(a) || held == Some(b) || !join(bar, a, b) {
+            return false;
+        }
+        let ((x, y), (w, h)) = (bar.edge.turn((r.x, r.y)), bar.edge.turn((r.w, r.h)));
+        let ((u, v), (l, d)) = (bar.edge.turn((s.x, s.y)), bar.edge.turn((s.w, s.h)));
+        h == bar::H && d == h && y == v && ((x + w - u).abs() < 0.1 || (u + l - x).abs() < 0.1)
+    };
+    for run in row.chunk_by(|a, b| touches(*a, *b)).filter(|run| run.len() > 1) {
+        let (a, b) = (run[0].1, run[run.len() - 1].1);
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        let rect = rect(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y);
+        bands.push(MeterBand { cells: run.iter().map(|p| p.0).collect(), rect });
+    }
+    bands
+}
+
 /// Places in units of the interface, on a screen of `w`×`h` such units, in the order one reads, or from top to bottom. Fills
 /// in `ctx.apps`. `grown`: an island that has turned into a panel of that size; the others make room for it. Beside an
 /// upright bar there is room enough without that.
@@ -56,9 +91,11 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     // The apps take what the others leave.
     let always = if bar.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
     let owner = grown.map(|(i, _)| i);
+    let together = |a: Island, b: Island| owner != Some(a) && owner != Some(b) && join(bar, a, b);
     let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
     loop {
-        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
+        let saved = items.windows(2).filter(|p| together(p[0].kind, p[1].kind)).count() as f32 * GAP;
+        let others = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum::<f32>() - saved;
         let (least, room) = (10.0 + always, width - margin * 2.0 - others - titles);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
@@ -74,11 +111,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = long(*ctx, Island::Apps);
     }
+    // Place each run as one unit, then return the individual cells to the input and animation code.
+    let runs: Vec<_> = items.chunk_by(|a, b| together(a.kind, b.kind)).collect();
+    let packed: Vec<_> = runs.iter().map(|run| Item { kind: run[0].kind, w: run.iter().map(|p| p.w).sum() }).collect();
     // The old single-row layout places a trailing desktop button in the corner
     // until the user explicitly adjusts spacing or creates separate zones.
     let auto_corner = bar.left.is_empty() && bar.right.is_empty() && bar.positions.is_empty() && bar.order.last() == Some(&Island::ShowDesktop) && !edge.upright();
     let zone = |i| if auto_corner && i == Island::ShowDesktop { Some(Zone::Right) } else { bar.zone(i) };
-    let [left, middle, right] = Bar::ZONES.map(|z| items.iter().filter(|i| zone(i.kind) == Some(z)).copied().collect::<Vec<_>>());
+    let [left, middle, right] = Bar::ZONES.map(|z| packed.iter().filter(|i| zone(i.kind) == Some(z)).copied().collect::<Vec<_>>());
     let mut placed = rows([&left, &middle, &right], width, GAP, margin);
     if !bar.positions.is_empty() && !edge.upright() {
         let used = placed.iter().map(|p| p.w).sum::<f32>() + GAP * placed.len().saturating_sub(1) as f32;
@@ -118,7 +158,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         // Panels grow away from the edge.
         (p.kind, edge.place((ctx.w, ctx.h), Seat { at: p.x, len: p.w, off: margin + (bar::PILL_H - rest) / 2.0, deep }))
     };
-    let mut out: Vec<_> = placed.into_iter().map(place).collect();
+    let mut out = Vec::with_capacity(items.len());
+    for p in placed {
+        if let Some(run) = runs.iter().find(|r| r.len() > 1 && r[0].kind == p.kind) {
+            let mut x = p.x;
+            for cell in *run {
+                out.push(place(Placed { kind: cell.kind, w: cell.w, x }));
+                x += cell.w;
+            }
+        } else {
+            out.push(place(p));
+        }
+    }
     if edge.upright() && !st.pill_away(ctx.monitor) {
         lay_pill(st, sh, *ctx, &mut out);
     }
@@ -155,6 +206,7 @@ pub struct AppsAnchor {
     tasks: usize,
     slots: usize,
     order: Vec<Island>,
+    grouped: bool,
     position: u8,
     positions: std::collections::BTreeMap<Island, u8>,
     home: Vec<(Island, Rect)>,
@@ -164,8 +216,8 @@ impl AppsAnchor {
         let tasks = st.tasks_on(ctx.monitor).len();
         let bar = &st.cfg.bar;
         let position = bar.position(Island::Apps);
-        if saved.as_ref().is_none_or(|a| a.width != ctx.w || a.tasks != tasks || a.position != position || a.order != bar.order) {
-            *saved = Some(Self { width: ctx.w, tasks, slots: ctx.apps, position, positions: bar.positions.clone(), order: bar.order.clone(), home: row.clone() });
+        if saved.as_ref().is_none_or(|a| a.width != ctx.w || a.tasks != tasks || a.position != position || a.grouped != bar.group_meters || !a.order.iter().copied().eq(bar.islands())) {
+            *saved = Some(Self { width: ctx.w, tasks, slots: ctx.apps, position, positions: bar.positions.clone(), order: bar.islands().collect(), grouped: bar.group_meters, home: row.clone() });
         }
         let a = saved.as_mut().unwrap();
         // Manual sliders still reposition the neighbours while the dock stays locked.
@@ -188,10 +240,19 @@ impl AppsAnchor {
         row[at].1.y = if bottom { ctx.h - bar.distance - apps.h } else { bar.distance };
         let mut panel_fits = grown.is_none();
         for left in [true, false] {
-            let mut edge = if left { apps.x - GAP } else { apps.right() + GAP };
+            let mut border = if left { apps.x } else { apps.right() };
+            let mut neighbor = Island::Apps;
             let count = if left { at } else { row.len() - at - 1 };
             for n in 0..count {
                 let (kind, r) = &mut row[if left { at - 1 - n } else { at + 1 + n }];
+                let together = join(bar, *kind, neighbor) && grown.is_none_or(|(i, _)| i != *kind && i != neighbor);
+                let edge = if together {
+                    border
+                } else if left {
+                    border - GAP
+                } else {
+                    border + GAP
+                };
                 if let Some((_, (w, h))) = grown.filter(|g| g.0 == *kind) {
                     panel_fits = if left { edge - w >= MARGIN } else { edge + w <= ctx.w - MARGIN };
                     if !panel_fits {
@@ -202,8 +263,14 @@ impl AppsAnchor {
                     r.y = if bottom { ctx.h - bar.distance - h } else { bar.distance };
                 }
                 let base = home(*kind).unwrap_or(*r);
-                r.x = if left { edge.min(base.right()).max(MARGIN + r.w).min(edge) - r.w } else { edge.max(base.x).min(ctx.w - MARGIN - r.w).max(edge) };
-                edge = if left { r.x - GAP } else { r.right() + GAP };
+                r.x = match (left, together) {
+                    (true, true) => edge - r.w,
+                    (false, true) => edge,
+                    (true, false) => edge.min(base.right()).max(MARGIN + r.w).min(edge) - r.w,
+                    (false, false) => edge.max(base.x).min(ctx.w - MARGIN - r.w).max(edge),
+                };
+                border = if left { r.x } else { r.right() };
+                neighbor = *kind;
             }
         }
         if !panel_fits {
@@ -311,10 +378,25 @@ pub fn hold(st: &State, ctx: Ctx, places: &mut Vec<(Island, Rect)>, i: Island, x
     // From where the row begins, and back again.
     let from = |x: f32, w: f32| if mirrored(st) { ctx.w - x - w } else { x };
     let Some(dx) = places.iter().find(|p| p.0 == i).map(|p| from(x, p.1.w) - from(p.1.x, p.1.w)).filter(|dx| *dx != 0.0) else { return };
-    let row: Vec<_> = places.iter().map(|(k, r)| Placed { kind: *k, x: from(r.x, r.w) + if zone(*k) == zone(i) { dx } else { 0.0 }, w: r.w }).collect();
+    let bands = meter_bands(&st.cfg.bar, places, Some(i));
+    let band = |k: Island| bands.iter().find(|g| g.cells.contains(&k));
+    let row: Vec<_> = places
+        .iter()
+        .filter_map(|&(k, r)| {
+            let r = match band(k) {
+                Some(g) if g.cells[0] != k => return None,
+                Some(g) => g.rect,
+                None => r,
+            };
+            Some(Placed { kind: k, x: from(r.x, r.w) + if zone(k) == zone(i) { dx } else { 0.0 }, w: r.w })
+        })
+        .collect();
     let Some(panel) = row.iter().find(|p| p.kind == i) else { return };
     let row = make_room(&row, *panel, ctx.w, GAP, st.cfg.bar.distance);
-    places.retain_mut(|(k, r)| row.iter().find(|p| p.kind == *k).map(|p| r.x = from(p.x, r.w)).is_some());
+    places.retain_mut(|(k, r)| {
+        let (head, offset) = band(*k).map_or((*k, 0.0), |g| (g.cells[0], from(r.x, r.w) - from(g.rect.x, g.rect.w)));
+        row.iter().find(|p| p.kind == head).map(|p| r.x = from(p.x + offset, r.w)).is_some()
+    });
 }
 
 /// As close to that place as the edges of the screen allow.
@@ -668,6 +750,123 @@ mod tests {
         st.tasks = (0..12).map(|i| smooth_core::tasks::Task { id: i.to_string(), pinned: true, ..Default::default() }).collect();
     }
     #[test]
+    fn one_meter_pane_keeps_separate_hit_boxes_and_releases_the_gaps() {
+        use smooth_core::config::Meters;
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(2560., 1600.);
+        st.cfg.bar.order = vec![Pill, Apps];
+        st.cfg.bar.right = vec![Status];
+        st.cfg.bar.left = vec![Cpu, Memory, Network, Ai, Desktops];
+        st.cfg.bar.meters = Meters::Compact;
+        assert!(st.cfg.bar.group_meters);
+        let row = islands(&st, &sh, &mut ctx, None);
+        let bands = meter_bands(&st.cfg.bar, &row, None);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].cells, [Cpu, Memory, Network, Ai]);
+        let pane = bands[0].rect;
+        assert_eq!(pane.x, row[0].1.x);
+        assert_eq!(pane.right(), row[3].1.right());
+        assert_eq!(pane.right() + GAP, row[4].1.x);
+        for (i, r) in &row[..4] {
+            assert_eq!(bar::size(&st, &sh, ctx, *i), (r.w, r.h));
+            assert_eq!(row.iter().filter(|(_, s)| s.contains(r.cx(), r.cy())).count(), 1);
+            let restored = anchored(&What::Widget(*i), Rect::default(), &row);
+            assert_eq!(restored, *r);
+        }
+        let held = meter_bands(&st.cfg.bar, &row, Some(Memory));
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].cells, [Network, Ai]);
+        st.cfg.bar.group_meters = false;
+        let separate = islands(&st, &sh, &mut ctx, None);
+        assert!(meter_bands(&st.cfg.bar, &separate, None).is_empty());
+        assert!(separate[3].1.right() - pane.right() >= 3.0 * GAP);
+        assert!(separate[..4].windows(2).all(|p| p[0].1.right() + GAP == p[1].1.x));
+    }
+
+    #[test]
+    fn all_seven_meters_join_each_way_and_stop_at_zone_boundaries() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(2560., 1800.);
+        st.cfg.bar.order = vec![Pill, Apps];
+        st.cfg.bar.left = vec![Memory, Cpu, Desktops];
+        st.cfg.bar.right = vec![Status];
+        for i in [Gpu, Disk, Network, Ai, Github] {
+            st.cfg.bar.put(i, Some(Zone::Left));
+        }
+        let all = [Memory, Cpu, Gpu, Disk, Network, Ai, Github];
+        assert_eq!(&st.cfg.bar.left[..7], &all);
+        for edge in Edge::ALL.iter().copied() {
+            st.cfg.bar.edge = edge;
+            for rtl in [false, true] {
+                st.rtl = rtl;
+                let row = islands(&st, &sh, &mut ctx, None);
+                let groups = meter_bands(&st.cfg.bar, &row, None);
+                assert_eq!(groups.len(), 1);
+                assert_eq!(groups[0].cells, all);
+                let cells = &row[..7];
+                let width: f32 = cells.iter().map(|(_, r)| edge.turn((r.w, r.h)).0).sum();
+                let pane = groups[0].rect;
+                assert_eq!(edge.turn((pane.w, pane.h)), (width, bar::H));
+                assert!(cells.iter().all(|(_, r)| pane.contains(r.cx(), r.cy())));
+            }
+        }
+        st.rtl = false;
+        st.cfg.bar.edge = Edge::Bottom;
+        st.cfg.bar.put(Ai, Some(Zone::Right));
+        st.cfg.bar.put(Github, Some(Zone::Right));
+        let row = islands(&st, &sh, &mut ctx, None);
+        let groups = meter_bands(&st.cfg.bar, &row, None);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].cells, all[..5]);
+        assert_eq!(groups[1].cells, [Github, Ai]);
+        assert!(!join(&st.cfg.bar, Network, Github));
+    }
+
+    #[test]
+    fn an_expanded_meter_has_its_own_space_even_when_apps_are_locked() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(2560., 1440.);
+        st.cfg.bar.order = vec![Pill, Apps, Cpu, Memory, Network, Ai, Github];
+        st.cfg.bar.right = vec![Status];
+        for locked in [false, true] {
+            st.cfg.bar.lock_apps = locked;
+            let mut anchor = None;
+            let mut row = islands(&st, &sh, &mut ctx, None);
+            if locked {
+                AppsAnchor::place(&mut anchor, &st, &mut ctx, &mut row, &mut None);
+            }
+            assert_eq!(meter_bands(&st.cfg.bar, &row, None)[0].cells.len(), 5);
+            let mut grown = Some((Network, (360., 420.)));
+            let mut open = islands(&st, &sh, &mut ctx, if locked { None } else { grown });
+            if locked {
+                AppsAnchor::place(&mut anchor, &st, &mut ctx, &mut open, &mut grown);
+            }
+            let groups = meter_bands(&st.cfg.bar, &open, None);
+            assert_eq!(groups.len(), 2, "locked={locked}, open={open:?}");
+            assert_eq!(groups[0].cells, [Cpu, Memory]);
+            assert_eq!(groups[1].cells, [Ai, Github]);
+            let panel = open.iter().find(|p| p.0 == Network).unwrap().1;
+            assert_eq!((panel.w, panel.h), (360., 420.));
+            assert!(groups[0].rect.right() + GAP <= panel.x);
+            assert!(panel.right() + GAP <= groups[1].rect.x);
+        }
+
+        // If a docked panel cannot fit, upstream floats it and the entire row stays together.
+        st.cfg.bar.order = vec![Pill, Apps];
+        st.cfg.bar.left = vec![Cpu, Memory, Network, Ai, Github];
+        let mut row = islands(&st, &sh, &mut ctx, None);
+        let mut grown = Some((Network, (ctx.w, 420.)));
+        AppsAnchor::place(&mut None, &st, &mut ctx, &mut row, &mut grown);
+        assert!(grown.is_none());
+        let bands = meter_bands(&st.cfg.bar, &row, None);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].cells, st.cfg.bar.left);
+    }
+
+    #[test]
     fn islands_keep_to_their_ends_on_every_screen() {
         let sh = shared();
         for (w, h) in [(2560.0, 1440.0), (1920.0, 1080.0), (1366.0, 768.0), (1080.0, 1920.0), (960.0, 540.0), (720.0, 1280.0)] {
@@ -679,7 +878,14 @@ mod tests {
                     let v = islands(&st, &sh, &mut ctx, grown);
                     let (seat, whole) = (|n: usize| edge.seat((w, h), v[n].1), edge.turn((w, h)).0);
                     let all: Vec<_> = (0..v.len()).map(seat).collect();
-                    assert!(all.windows(2).all(|p| p[0].end() + GAP <= p[1].at + 0.01), "{edge:?}: {v:?} on {w}");
+                    for (cells, seats) in v.windows(2).zip(all.windows(2)) {
+                        let gap = seats[1].at - seats[0].end();
+                        if join(&st.cfg.bar, cells[0].0, cells[1].0) {
+                            assert!(gap.abs() < 0.01, "{edge:?}: {v:?} on {w}");
+                        } else {
+                            assert!(gap >= GAP - 0.01, "{edge:?}: {v:?} on {w}");
+                        }
+                    }
                     assert!(all.iter().all(|s| s.at >= MARGIN && s.end() <= whole - MARGIN) && v.iter().all(|(_, r)| r.y >= 0.0 && r.bottom() <= h), "{edge:?}: {v:?} on {w}");
                     if grown.is_none() || edge.upright() {
                         assert_eq!((v[0].0, all[0].at), (Island::Apps, MARGIN));
@@ -708,7 +914,8 @@ mod tests {
         // Leave room for four apps and the overflow button. The clock and meter widths can vary.
         ctx.apps = 4;
         let row: f32 = st.islands_on(ctx.monitor).map(|i| bar::size(&st, &sh, ctx, i).0 + GAP).sum();
-        ctx.w = row - GAP + 2.0 * st.cfg.bar.distance;
+        // Disk, memory and CPU share a pane, saving two additional gaps.
+        ctx.w = row - 3.0 * GAP + 2.0 * st.cfg.bar.distance;
         let fits = islands(&st, &sh, &mut ctx, None);
         assert!(fits.iter().any(|(i, _)| *i == Island::Cpu), "{fits:?}");
         ctx.w -= 1.0;
@@ -731,7 +938,14 @@ mod tests {
             let mut now = islands(&st, &sh, &mut ctx, open);
             hold(&st, ctx, &mut now, Island::Status, x);
             assert_eq!(now.iter().find(|p| p.0 == Island::Status).unwrap().1.x, x);
-            assert!(now.windows(2).all(|p| p[0].1.right() + GAP <= p[1].1.x + 0.01), "{now:?}");
+            for p in now.windows(2) {
+                let gap = p[1].1.x - p[0].1.right();
+                if join(&st.cfg.bar, p[0].0, p[1].0) {
+                    assert!(gap.abs() < 0.01, "{now:?}");
+                } else {
+                    assert!(gap >= GAP - 0.01, "{now:?}");
+                }
+            }
         }
     }
     #[test]

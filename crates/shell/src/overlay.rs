@@ -242,6 +242,8 @@ pub struct Overlay {
     feeler: SpriteVisual,
     /// One piece of glass from side to side, under the islands.
     band: Option<Glass>,
+    /// Separate interactive surfaces over each shared meter background.
+    meter_glass: Vec<(layout::MeterBand, Glass)>,
     /// A window fills this screen, up to the bar.
     pub filled: bool,
     /// The thin line where a hidden bar is, and its colour.
@@ -344,6 +346,7 @@ impl Overlay {
             _target: target,
             feeler,
             band: None,
+            meter_glass: vec![],
             line: None,
             filled: false,
             bars,
@@ -481,7 +484,7 @@ impl Overlay {
             // As in `refresh`, one that fails does not keep the others from it.
             done = done.and(s.redo(&cx, &self.style));
         }
-        if let Some(b) = &self.band {
+        for b in self.band.iter().chain(self.meter_glass.iter().map(|(_, g)| g)) {
             b.style(&self.style, &st.pal)?;
         }
         if !liquid {
@@ -588,6 +591,49 @@ impl Overlay {
         }
         self.feeler.SetIsVisible(live)
     }
+    fn grouped(&self, i: Island) -> bool {
+        self.meter_glass.iter().any(|(run, _)| run.cells.contains(&i))
+    }
+    /// Reuse the panes while values change. The member surfaces retain their own hit targets and refresh topics.
+    fn meter_backdrops(&mut self, st: &State, motion: Motion, held: Option<Island>) -> Result<()> {
+        let bar = &st.cfg.bar;
+        let bands = if self.whole(st) || !bar.group_meters {
+            vec![]
+        } else {
+            let places: Vec<_> = self.bar.iter().map(|(i, s)| (*i, s.rect)).collect();
+            layout::meter_bands(bar, &places, held)
+        };
+        while self.meter_glass.len() > bands.len() {
+            let (_, glass) = self.meter_glass.pop().unwrap();
+            self.bars.Children()?.Remove(&glass.root)?;
+        }
+        let shadow = bar.shadow;
+        for (index, band) in bands.into_iter().enumerate() {
+            let r = band.rect;
+            let radius = views::radius(st, &What::Island(band.cells[0]), (r.w, r.h));
+            let shape = Shape { rect: px(r, self.scale), radius: radius * self.scale };
+            if let Some((old, glass)) = self.meter_glass.get_mut(index) {
+                let spring = if old.cells == band.cells && held.is_none() { motion.panel() } else { None };
+                glass.move_to(shape, spring)?;
+                *old = band;
+            } else {
+                let glass = Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
+                glass.style(&self.style, &st.pal)?;
+                let (x, y) = self.edge.anchor();
+                glass.set_anchor(x, y)?;
+                glass.move_to(shape, None)?;
+                self.bars.Children()?.InsertAtBottom(&glass.root)?;
+                self.meter_glass.push((band, glass));
+            }
+            let (_, glass) = &self.meter_glass[index];
+            glass.set_shadow((shadow.x as f32 * self.scale).round(), (shadow.y as f32 * self.scale).round(), shadow.opacity as f32 / 100.0)?;
+            if self.side == Side::Here && !glass.visible() {
+                glass.show()?;
+            }
+        }
+        Ok(())
+    }
+
     /// One strip of glass with everything on it, or a piece for each island.
     fn unite(&mut self, st: &State, motion: Motion, held: Option<Island>) -> Result<()> {
         let (whole, time) = (self.whole(st), motion.popover());
@@ -607,12 +653,17 @@ impl Overlay {
                 _ => {}
             }
         }
+        self.meter_backdrops(st, motion, held)?;
         // Islands that are leaving stay as they are.
         if self.side != Side::Gone {
             for (i, s) in &self.bar {
                 // A panel, a message that reaches out of the strip and what hangs on the pointer have glass of their own.
                 let flat = matches!(s.what, What::Island(_)) && self.edge.turn((s.rect.w, s.rect.h)).1 <= views::bar::PILL_H && held != Some(*i);
-                s.glass.bare(whole && flat, time)?;
+                let grouped = self.grouped(*i);
+                if grouped {
+                    s.glass.lift((0.0, 0.0), motion.feedback())?;
+                }
+                s.glass.bare((whole || grouped) && flat, if grouped { Duration::ZERO } else { time })?;
             }
         }
         Ok(())
@@ -1063,6 +1114,9 @@ impl Overlay {
     }
     /// After the screen was off: nothing may be left halfway.
     pub fn settle(&self) {
+        for (_, glass) in &self.meter_glass {
+            let _ = glass.settle();
+        }
         for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().flatten()) {
             let _ = s.glass.settle();
         }
@@ -1150,6 +1204,13 @@ impl Overlay {
         if self.whole(st) {
             let r = self.band_place(st, 0.0);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
+        }
+        if self.side == Side::Here {
+            for (band, _) in &self.meter_glass {
+                let r = px(band.rect, k);
+                let radius = views::radius(st, &What::Island(band.cells[0]), (band.rect.w, band.rect.h));
+                v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (radius * k) as i32));
+            }
         }
         let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| self.to_the_edge(st, b.0, b.1.rect)).collect();
         for r in resting {
@@ -1380,6 +1441,13 @@ impl Overlay {
             self.alone = alone;
         }
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
+        for (_, glass) in &self.meter_glass {
+            if side == Side::Here && !self.whole(st) {
+                let _ = glass.fade_in(motion.content_in());
+            } else if glass.visible() {
+                let _ = glass.fade_out(motion.content_out());
+            }
+        }
         if side == Side::Gone {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
             self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
@@ -1464,7 +1532,7 @@ impl Overlay {
     /// An island rises to meet the pointer.
     pub fn lift(&self, i: Island, up: bool, motion: Motion) {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
-        let by = if up && !motion.reduced { (3.0 * self.scale).round() } else { 0.0 };
+        let by = if up && !motion.reduced && !self.grouped(i) { (3.0 * self.scale).round() } else { 0.0 };
         let _ = s.glass.lift(self.edge.inward(by), motion.follow());
     }
     /// Would something of this size show here, with the pointer there on the desktop?
@@ -1575,6 +1643,9 @@ impl Overlay {
     /// What was open is gone, but the blur of the islands may still be the one from before.
     fn freshen(&self) {
         if matches!(self.style.backdrop, Backdrop::Live) {
+            for (_, glass) in &self.meter_glass {
+                let _ = glass.freshen();
+            }
             for (_, s) in &self.bar {
                 let _ = s.glass.freshen();
             }
@@ -1594,7 +1665,9 @@ impl Overlay {
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
         }
-        soon(self.band.as_ref().and_then(|b| b.tick(now).ok().flatten()));
+        for glass in self.band.iter().chain(self.meter_glass.iter().map(|(_, g)| g)) {
+            soon(glass.tick(now).ok().flatten());
+        }
         let mut gone = false;
         self.leaving.retain_mut(|(s, c)| {
             let t = s.tick(now);

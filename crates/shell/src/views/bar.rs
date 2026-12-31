@@ -944,7 +944,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
             _ => false,
         };
     // A ring is as far from the round end as from the edges.
-    let (before, after) = match form {
+    let (mut before, mut after) = match form {
         _ if i == Island::Network && st.cfg.bar.percent_rings => (6.0, 6.0),
         Meters::Number if rings => (DIAL_EDGE, DIAL_EDGE),
         Meters::Compact if rings && matches!(i, Island::Cpu | Island::Memory) => (7.0, 7.0),
@@ -956,6 +956,20 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
         Meters::Compact if i != Island::Network => (8.0, 11.0),
         _ => (12.0, 12.0),
     };
+    // The chip edges need less padding where another cell shares the same piece of glass.
+    if st.cfg.bar.group_meters && form == Meters::Compact && rings && matches!(i, Island::Cpu | Island::Memory) {
+        let mut previous = None;
+        for current in st.islands_on(ctx.monitor) {
+            if previous.is_some_and(|p| crate::layout::join(&st.cfg.bar, p, current)) {
+                if current == i {
+                    before = 4.0;
+                } else if previous == Some(i) {
+                    after = 4.0;
+                }
+            }
+            previous = Some(current);
+        }
+    }
     f.gap(before);
     match i {
         Island::Memory => filled(f, form, rings, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
@@ -1929,6 +1943,16 @@ mod tests {
     fn plain() -> smooth_platform::util::SystemLook {
         smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None }
     }
+    #[test]
+    fn each_meter_opens_its_own_panel_in_a_shared_pane() {
+        use super::*;
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.left = vec![Island::Cpu, Island::Memory, Island::Gpu, Island::Disk, Island::Network, Island::Ai, Island::Github];
+        for &i in &st.cfg.bar.left {
+            assert!(matches!(whole(&st, i, 0), Some((_, Act::Toggle(What::Widget(owner)))) if owner == i));
+        }
+    }
+
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {
         use super::*;

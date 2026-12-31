@@ -256,6 +256,9 @@ impl Island {
     pub fn meter(self) -> bool {
         matches!(self, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network)
     }
+    pub fn shares_meter_glass(self) -> bool {
+        self.meter() || matches!(self, Island::Ai | Island::Github)
+    }
     /// The pill, the apps and the clock are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -554,6 +557,8 @@ pub struct Bar {
     pub meters: Meters,
     /// Compact icon readouts, battery and quota rings, and arrowless speeds. Keep the original key for saved preferences.
     pub percent_rings: bool,
+    /// Adjacent meters, AI limits and GitHub share one background, with independent actions.
+    pub group_meters: bool,
     pub disk: DiskShows,
     /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
     pub drive: String,
@@ -692,8 +697,16 @@ impl Bar {
             }
         }
         let Some(z) = to else { return };
+        let group = self.group_meters && i.shares_meter_glass();
         let row = self.row_mut(z);
-        row.insert(if z == Zone::Right && i != Island::ShowDesktop { 0 } else { row.len() }, i);
+        // Keep a newly enabled meter next to the others even if the row ends with desktops or the tray.
+        let first = z == Zone::Right && i != Island::ShowDesktop;
+        let mut at = if first { 0 } else { row.len() };
+        if group {
+            let neighbor = |k: &Island| k.shares_meter_glass();
+            at = if first { row.iter().position(neighbor).unwrap_or(at) } else { row.iter().rposition(neighbor).map_or(at, |last| last + 1) };
+        }
+        row.insert(at, i);
     }
     /// Move an island into a row, behind another one there, or to its beginning.
     pub fn move_to(&mut self, i: Island, to: Zone, after: Option<Island>) {
@@ -1331,6 +1344,7 @@ impl Default for Bar {
             peek: false,
             meters: Meters::Full,
             percent_rings: true,
+            group_meters: true,
             disk: DiskShows::Free,
             drive: String::new(),
             adapter: String::new(),

@@ -531,6 +531,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.right",
             "bar.meters",
             "bar.percent_rings",
+            "bar.group_meters",
             "bar.disk",
             "bar.drive",
             "bar.adapter",
@@ -1060,6 +1061,12 @@ fn islands(l: &mut List) {
         ("Numbers inside icons", "Hide percent signs. Compact speeds show upload above download.")
     };
     l.toggle(label, hint, cfg.bar.percent_rings, |c| c.bar.percent_rings ^= true);
+    let (label, hint) = if smooth_core::i18n::chinese() {
+        ("合并指标胶囊", "同一区域相邻的性能指标、网络、AI 额度和 GitHub 共用一个胶囊，仍可单独点击。")
+    } else {
+        ("Group meters", "Combine adjacent meters, AI limits and GitHub in each section. Each stays clickable.")
+    };
+    l.toggle(label, hint, cfg.bar.group_meters, |c| c.bar.group_meters ^= true);
     l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
     l.toggle(tr("An arrow for the other tray icons"), tr("Opens them next to the bar instead of in quick settings"), cfg.bar.tray_arrow, |c| {
         c.bar.tray_arrow ^= true;
