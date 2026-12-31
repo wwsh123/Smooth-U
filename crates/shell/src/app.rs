@@ -3170,6 +3170,7 @@ impl App {
                 }
                 self.st.unfolded = None;
                 self.st.now = util::local_now();
+                self.st.rescan_suggestions();
                 if !calendar_switch {
                     self.st.day = self.st.today();
                 }
@@ -3240,6 +3241,7 @@ impl App {
         if matches!(p.what, What::Home | What::Calendar) && self.st.cfg.home.xyos {
             self.cancel(Tick::Xyos);
             self.st.xyos.hide();
+            self.st.clear_review();
         }
         self.cover();
         match p.what {
@@ -3384,6 +3386,7 @@ impl App {
         match e {
             notify::Event::Denied => {
                 self.st.notes_denied = true;
+                self.st.rescan_suggestions();
                 self.notes_ready = false;
                 wins::let_banner();
             }
@@ -3393,6 +3396,7 @@ impl App {
                 self.st.notes_denied = false;
                 self.st.drafts.retain(|f, _| !matches!(f,Field::Reply(id,_) if !v.iter().any(|n|n.id==*id)));
                 self.st.notes = v;
+                self.st.rescan_suggestions();
                 if !new.is_empty() {
                     self.banner.told(Instant::now());
                 }
@@ -4037,6 +4041,9 @@ impl App {
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
             self.st.notes.clear();
             self.st.notes_denied = false;
+        }
+        if was.home != now.home || was.alerts.muted != now.alerts.muted || was.reads_notifications() != now.reads_notifications() {
+            self.st.rescan_suggestions();
         }
         self.banners();
         if was.bar.badges != now.bar.badges {

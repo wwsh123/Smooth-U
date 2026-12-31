@@ -599,6 +599,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.stash",
             "home.todo",
             "home.xyos",
+            "home.xy_suggestions",
             "home.notifications",
             "home.calendar",
             "home.focus_minutes",
@@ -1224,6 +1225,12 @@ fn home(l: &mut List) {
     l.toggle("逍遥 OS · XYOS", crate::xyos::label("首次连接需配套插件，之后可离线读库、存草稿", "Pair once in Obsidian for offline tasks and drafts"), cfg.home.xyos, |c| {
         c.home.xyos ^= true
     });
+    l.toggle(
+        crate::xyos::label("逍遥 · 通知建议", "XYOS · Suggestions"),
+        crate::xyos::label("联动开启时本机识别，确认后才添加", "Local suggestions. Review before saving."),
+        cfg.home.xy_suggestions,
+        |c| c.home.xy_suggestions ^= true,
+    );
     l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
     l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
     l.section(tr("Timer and focus"));

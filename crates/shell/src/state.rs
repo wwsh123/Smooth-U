@@ -182,6 +182,8 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Reply(u32, usize),
+    PlanTitle,
+    PlanAt,
     Program,
     Search,
     FolderName,
@@ -351,6 +353,7 @@ pub enum Act {
     /// Draw on a picture.
     Edit(String),
     Xyos(crate::xyos::Action),
+    Suggest(u64, crate::xyos::suggestions::Choice),
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
@@ -783,6 +786,7 @@ pub struct State {
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
     pub xyos: crate::xyos::Bridge,
+    pub suggestions: crate::xyos::suggestions::Suggestions,
     pub todos: Vec<Todo>,
     pub stash: Stash,
     pub screen: ScreenTime,
@@ -993,6 +997,7 @@ impl State {
             events: vec![],
             own: vec![],
             xyos: Default::default(),
+            suggestions: Default::default(),
             todos: vec![],
             stash: Default::default(),
             screen: Default::default(),

@@ -1461,7 +1461,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                     });
                     f.gap(5.);
                 }
-            } else if let Some((label, name, act, w)) = super::note::extra(f.sh, t) {
+            } else if let Some((label, name, act, w)) = super::note::extra(st, f.sh, t) {
                 f.add(w, |ui, r| ui.button(r.center(w, 28.0), None, &label, Kind::Normal, act).label = name.into());
                 f.gap(6.0);
             }

@@ -1,5 +1,6 @@
 //! Optional XYOS adapter. No connection at startup and no shadow copy of the task database.
 mod offline;
+pub mod suggestions;
 use crate::app::{App, Tick};
 use crate::jobs::Msg;
 use crate::state::{Act, What};
@@ -35,6 +36,7 @@ pub fn label(zh: &'static str, en: &'static str) -> &'static str {
 pub enum Action {
     Read,
     Desk,
+    Notice(u64),
     Stash(u64),
     Todo(usize, Todo),
     Event(usize, OwnEvent),
@@ -254,6 +256,7 @@ impl App {
         Some(match action {
             Action::Read => ("read", json!({"local":true})),
             Action::Desk => ("desk", json!({})),
+            Action::Notice(key) => ("draft", draft(&st.suggestion_text(key)?)?),
             Action::Stash(id) => {
                 let StashKind::Text(s) = &st.stash.items.iter().find(|i| i.id == id)?.kind else { return None };
                 ("draft", draft(s)?)

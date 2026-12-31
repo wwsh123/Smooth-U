@@ -218,6 +218,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Todo;
             What::Home
         }
+        "xyos-notices" | "xyos-review" | "xyos-pending" => {
+            st.tab = if name == "xyos-pending" { Tab::Todo } else { Tab::Notes };
+            st.cfg.home.xyos = true;
+            st.cfg.home.notifications = true;
+            st.cfg.home.media = false;
+            st.now = os::util::local_now();
+            st.day = st.today();
+            st.xyos = crate::xyos::demo(st.today(), true);
+            st.notes[0].title = "校园招聘 · 邮件通知".into();
+            st.notes[0].body = "星海研究院2027年校园招聘线下笔试预通知…".into();
+            st.notes[0].source = None;
+            st.notes[1].title = "面试邀请".into();
+            st.notes[1].body = "诚邀您明天下午 2点参加线下面试，请提前到场。".into();
+            st.rescan_suggestions();
+            if name == "xyos-review" {
+                if let Some(p) = st.suggestions.note(2) {
+                    st.begin_review(p.key(), true);
+                }
+            }
+            What::Home
+        }
         "notes-actions" => {
             st.tab = Tab::Notes;
             st.notes[0].actions = smooth_core::toast::actions(

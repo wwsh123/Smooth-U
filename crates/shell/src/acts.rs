@@ -387,6 +387,7 @@ impl App {
             }
             Act::Tab(t) => {
                 self.set_field(None);
+                self.st.clear_review();
                 self.st.tab = t;
                 if self.screen(at.monitor).is_some_and(|s| crate::views::crowded_out(&self.st, s.ctx)) {
                     self.st.month = false;
@@ -421,6 +422,7 @@ impl App {
                 self.forget_pictures(gone);
             }
             Act::Xyos(action) => self.xyos_action(action),
+            Act::Suggest(key, choice) => self.plan_action(key, choice, at),
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
                     t.done ^= true;
@@ -493,6 +495,7 @@ impl App {
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
+                self.st.rescan_suggestions();
                 self.st.pending_toasts.clear();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
@@ -1072,6 +1075,7 @@ impl App {
             audio::ring(false);
         }
         self.st.finish_toast(id);
+        self.st.rescan_suggestions();
         self.dirty |= topic::NOTES;
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
@@ -1111,12 +1115,12 @@ impl App {
             self.after(Tick::Save, 500);
         }
     }
-    fn todos_changed(&mut self) {
+    pub(crate) fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
-    fn events_changed(&mut self) {
+    pub(crate) fn events_changed(&mut self) {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::AGENDA;
@@ -1150,6 +1154,7 @@ impl App {
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
             Field::Reply(id, i) => self.send_action(id, i),
+            Field::PlanTitle | Field::PlanAt => self.set_field(None),
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

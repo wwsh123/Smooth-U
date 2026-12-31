@@ -987,6 +987,8 @@ pub struct Home {
     pub todo: bool,
     /// Opt in on this computer only. No task data is stored in the configuration.
     pub xyos: bool,
+    /// Local suggestions, only when both XYOS and notifications are enabled.
+    pub xy_suggestions: bool,
     pub notifications: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
@@ -1383,6 +1385,7 @@ impl Default for Home {
             stash: true,
             todo: true,
             xyos: false,
+            xy_suggestions: true,
             notifications: true,
             calendar: true,
             focus_minutes: 25,
