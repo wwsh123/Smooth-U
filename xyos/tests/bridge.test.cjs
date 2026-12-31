@@ -70,3 +70,73 @@ linked('offline grants cover safe revisions and references only after explicit p
         assert.equal(Object.keys(again.local.allowed).length,1);
     } finally { f.close(); }
 });
+
+const editor=require('../obsidian/composer.cjs');
+test('compose is a bounded dialog request, never a tool request',()=>{
+    const q={op:'compose',text:'核对笔试安排',excerpt:'示例',received:'2027-01-01'};
+    assert.deepEqual(processRequest(q),q);
+    for(const bad of [{op:'write'},{tool:'task.create'},{text:'a\nb'},{excerpt:'a'.repeat(2401)},{received:null}])
+        assert.throws(()=>processRequest({...q,...bad}));
+    assert.throws(()=>editor.parsed({kind:'write',text:'标题：example'}));
+    assert.throws(()=>editor.parsed({kind:'chat',text:'标题：A\n标题：B'}));
+    assert.throws(()=>editor.prompt('验证码 123456','2026-01-01'));
+    assert.throws(()=>editor.prompt('x'.repeat(1501),'2026-01-01'));
+});
+
+linked('real XYOS assistant chat and manual writer with isolated provider, schedule and receipts', async()=>{
+    const load=require('node:module').createRequire(require('node:path').resolve(process.env.XYOS_TEST_PLUGIN,'main.js'));
+    const lib={assistant:load('./runtime/xy/plugin/assistant.cjs'),natural:load('./runtime/xy/plugin/natural-task.cjs')};
+    const rows=[],writes=[],requests=[];
+    const date='2099-01-04';
+    const api={
+        getTaskCreationContract:()=>({persistentRequestIds:true}),
+        getTasks:()=>rows,
+        getScheduleSnapshot:d=>({ok:true,date:d,items:[{scheduledDate:d,start:'09:30',end:'10:00',plannedMinutes:30,reservedMinutes:30}]}),
+        createTask(t){writes.push(t);return {ok:true,path:'sample',task_id:'JUA-'+t.request_id};}
+    };
+    const xy={isInitialized:true,registry:{records:new Set(['task']),isDisabled:()=>false,isIsolated:()=>false},
+        task:{api},config:{task:{storage:{primary:'database'}}},utils:{date:()=>({toISODate:()=>date})},
+        ai:{plan:['sample'],providers:{sample:{type:'ollama',baseUrl:'http://localhost',model:'fixture'}},
+            generateDeepSeekToolPlan(){throw Error('Wrong model');},
+            generateToolPlan(input){
+                requests.push(input);
+                return JSON.stringify({kind:'chat',text:'标题：现场笔试\n日期：2099-01-04\n开始：09:00\n分钟：90\n地点：北楼'});
+            }}};
+    const host={app:{vault:{[Symbol.for('xy.kernel.lifecycle')]:{instance:xy}}}};
+    const session=()=>editor.session(host,xy,lib,()=>true);
+    const work=session();
+    assert.equal(requests.length,0);
+    const model=work.models().find(m=>m.label.includes('fixture'));
+    const fields=await work.extract('北楼现场笔试',date,model.id);
+    assert.equal(requests.length,1);
+    assert.doesNotMatch(requests[0],/task\.create/);
+    assert.equal(writes.length,0);
+    await assert.rejects(work.confirm(fields));
+    await assert.rejects(work.preview({...fields,minutes:''}));
+    const ready=await work.preview(fields);
+    assert.equal(ready.ticket.end,'10:30');
+    assert.match(ready.warnings.join(''),/重叠/);
+    await assert.rejects(work.confirm({...fields,title:'Changed'}));
+    assert.equal(writes.length,0);
+    await work.preview(fields);
+    await work.confirm(fields);
+    await assert.rejects(work.confirm(fields));
+    work.close();
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].task_summary,'现场笔试 · 北楼');
+    assert.equal(writes[0].meta_day_end,'10:30');
+    assert.equal(writes[0].scheduled_date,date);
+    assert.match(writes[0].request_id,/^QTK-/);
+    const manual=session();
+    const task={title:'核对通知',time:'',minutes:'',date,place:''};
+    await manual.preview(task);
+    rows.push({summary:task.title,scheduled_date:date});
+    await assert.rejects(manual.confirm(task),/未重复/);
+    rows.length=0;
+    await manual.preview(task);
+    await manual.confirm(task);
+    assert.equal(requests.length,1);
+    assert.equal(writes.length,2);
+    assert(!writes[1].meta_day_start);
+    manual.close();
+});

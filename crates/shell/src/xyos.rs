@@ -37,6 +37,7 @@ pub enum Action {
     Read,
     Desk,
     Notice(u64),
+    Compose(u64),
     Stash(u64),
     Todo(usize, Todo),
     Event(usize, OwnEvent),
@@ -136,12 +137,31 @@ pub struct Reply {
 
 // The plugin publishes a short-lived random endpoint in this user's local profile.
 // Prove the server half before sending even a selected snippet. No arbitrary paths or URLs.
-fn exchange(dir: &Path, mut request: Value, cancel: &AtomicBool) -> Option<Value> {
+fn exchange(dir: &Path, request: Value, cancel: &AtomicBool) -> Option<Value> {
+    send(dir, request, cancel, true)
+}
+fn send(dir: &Path, mut request: Value, cancel: &AtomicBool, wake: bool) -> Option<Value> {
     // A missing listener permits local access. Never replay a request after
     // a handshake, timeout, rejected request, or ambiguous transport failure.
     let missing = |e: std::io::Error, q: &Value| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            offline::request(dir, q, cancel)
+            if q["op"] == "compose" && wake && !cancel.load(Ordering::Acquire) {
+                let endpoint = dir.join("xyos-v1.endpoint");
+                let old = std::fs::read(&endpoint).ok();
+                offline::wake_editor(dir)?;
+                let until = Instant::now() + Duration::from_secs(35);
+                while !cancel.load(Ordering::Acquire) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if let Ok(new) = std::fs::read(&endpoint) {
+                        if new.len() == 96 && old.as_ref() != Some(&new) {
+                            return send(dir, q.clone(), cancel, false);
+                        }
+                    }
+                }
+                None
+            } else {
+                offline::request(dir, q, cancel)
+            }
         } else {
             None
         }
@@ -256,6 +276,7 @@ impl App {
         Some(match action {
             Action::Read => ("read", json!({"local":true})),
             Action::Desk => ("desk", json!({})),
+            Action::Compose(key) => ("compose", st.suggestion_input(key)?),
             Action::Notice(key) => ("draft", draft(&st.suggestion_text(key)?)?),
             Action::Stash(id) => {
                 let StashKind::Text(s) = &st.stash.items.iter().find(|i| i.id == id)?.kind else { return None };
@@ -335,7 +356,9 @@ impl App {
             }
             self.st.xyos.snapshot = ok.and_then(|v| Snapshot::parse(v, self.st.today()));
         } else {
-            if ok.is_none() {
+            if reply.op == "compose" && ok.is_none() {
+                self.say("XYOS", label("请打开已配对的 Obsidian 库，检查联动插件后重试", "Open the paired Obsidian vault and check the companion"));
+            } else if ok.is_none() {
                 self.say("XYOS", label("未确认结果，请在逍遥 OS 核对后再试", "Unconfirmed. Check XYOS before retrying."));
             } else if ok.is_some_and(|v| v["offline"] == true) {
                 if reply.op == "draft" && ok.is_some_and(|v| v["cancelled"] != true) {

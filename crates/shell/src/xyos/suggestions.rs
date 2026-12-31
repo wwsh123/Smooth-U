@@ -21,6 +21,7 @@ pub enum Choice {
     Todo,
     Event,
     Draft,
+    Compose,
     Ignore,
     Cancel,
     Confirm,
@@ -115,6 +116,12 @@ impl State {
         }
         self.clear_review();
     }
+    pub fn suggestion_input(&self, key: u64) -> Option<serde_json::Value> {
+        let p = self.proposal(key)?;
+        let n = self.notes.iter().find(|n| n.id == p.id)?;
+        let excerpt: String = n.body.chars().take(1200).filter(|c| !c.is_control() || *c == '\n').collect();
+        Some(serde_json::json!({"text":p.hint.summary(),"received":Date::of(util::to_local(n.at)).key(),"excerpt":excerpt}))
+    }
     pub fn suggestion_text(&self, key: u64) -> Option<String> {
         Some(self.proposal(key)?.hint.summary())
     }
@@ -190,6 +197,7 @@ impl App {
         let id = p.id;
         let event = choice == Choice::Event || choice == Choice::Banner && self.st.cfg.home.calendar && (p.hint.when.is_some() || !self.st.cfg.home.todo);
         match choice {
+            Choice::Compose => return self.xyos_action(super::Action::Compose(key)),
             Choice::Draft => return self.xyos_action(super::Action::Notice(key)),
             Choice::Cancel => {
                 self.set_field(None);
@@ -268,13 +276,14 @@ pub fn row(ui: &mut Ui, mut r: Rect, p: &Proposal, compact: bool) {
         ui.text(&hint.subject, header, 12., 600, ui.c.text);
     }
     ui.icon_button(r.cut_right(30.).center(26., 26.), g::CLOSE, label("忽略建议，保留原通知", "Ignore suggestion only"), act(Choice::Ignore));
-    ui.button(r.cut_right(78.).center(74., 28.), None, label("逍遥草稿", "XYOS"), Kind::Quiet, act(Choice::Draft));
+    ui.icon_button(r.cut_right(28.).center(26., 26.), g::EDIT, label("预览逍遥草稿", "Preview draft"), act(Choice::Draft));
+    ui.button(r.cut_right(76.).center(72., 28.), None, label("逍遥 AI", "XYOS AI"), Kind::Primary, act(Choice::Compose));
     if cfg.calendar && cfg.todo {
         let other = if timed { Choice::Todo } else { Choice::Event };
         ui.button(r.cut_right(58.).center(54., 28.), None, caption(other), Kind::Normal, act(other));
     }
     if cfg.calendar || cfg.todo {
-        ui.button(r.cut_right(70.).center(66., 28.), Some(g::ADD), caption(primary), Kind::Primary, act(primary));
+        ui.button(r.cut_right(70.).center(66., 28.), Some(g::ADD), caption(primary), Kind::Normal, act(primary));
     }
     let summary = if let Some(at) = hint.when {
         let day = Date::of(at);
@@ -471,7 +480,7 @@ mod tests {
         for tab in [Tab::Todo, Tab::Notes] {
             st.tab = tab;
             let view = easel.draw(&st, ctx, (420., 400.), home::body);
-            for choice in [Choice::Todo, Choice::Event, Choice::Draft, Choice::Ignore] {
+            for choice in [Choice::Todo, Choice::Event, Choice::Draft, Choice::Compose, Choice::Ignore] {
                 assert!(view.spots.iter().any(|s| matches!(s.act,Act::Suggest(_,c) if c==choice)));
             }
             assert!(!view.spots.iter().any(|s| matches!(s.act, Act::Suggest(_, Choice::Confirm))));

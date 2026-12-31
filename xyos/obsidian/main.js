@@ -9,7 +9,7 @@ module.exports = class SmoothCompanion extends Plugin {
         if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) throw Error('Windows desktop required');
         const {vault}=this.app;
         const local=createRequire(path.join(vault.adapter.getBasePath(),this.manifest.dir,'main.js'));
-        for (const f of ['./adapter.cjs','./bridge.cjs']) delete local.cache[local.resolve(f)];
+        for (const f of ['./adapter.cjs','./bridge.cjs','./composer.cjs']) delete local.cache[local.resolve(f)];
         const {service}=local('./bridge.cjs');
         const adapter=local('./adapter.cjs');
         const active=()=>!this.stopped;
@@ -34,7 +34,8 @@ module.exports = class SmoothCompanion extends Plugin {
         };
         this.stopped=false;
         // Navigation only. Never accept a file, task, or write operation from a URL.
-        this.registerObsidianProtocolHandler('smooth-xyos',()=>this.app.workspace.onLayoutReady(async()=>{
+        this.registerObsidianProtocolHandler('smooth-xyos',params=>this.app.workspace.onLayoutReady(async()=>{
+            if (params?.intent==='compose') return;
             try { if (active()) await current().handle({op:'desk'},active); }
             catch { new Notice('请等逍遥 OS 就绪后打开统一执行工作台。'); }
         }));
@@ -42,7 +43,19 @@ module.exports = class SmoothCompanion extends Plugin {
             try { await current().select(); }
             catch { new Notice('请确认逍遥 OS 和任务模块已就绪。'); }
         }});
-        this.server=service(path.join(process.env.LOCALAPPDATA,'Smooth U'),(request,live)=>current().handle(request,live));
+        this.server=service(path.join(process.env.LOCALAPPDATA,'Smooth U'),async(request,live)=>{
+            if(request.op!=='compose') return current().handle(request,live);
+            // On cold start the companion may be mounted just before the kernel.
+            for(let n=0;n<25 && !vault[Symbol.for('xy.kernel.plugin')] && active() && live();n++)
+                await new Promise(resolve=>setTimeout(resolve,200));
+            const host=vault[Symbol.for('xy.kernel.plugin')];
+            const xy=await host?.ready?.();
+            const ready=()=>active() && !!host && !host.closed && !!xy?.isInitialized && !xy._unloading &&
+                vault[Symbol.for('xy.kernel.lifecycle')]?.instance===xy;
+            if(!ready()||!live()||this.dialog) throw Error('Not ready');
+            ui.focus();
+            local('./composer.cjs').open(this,host,xy,request,ready,{Modal,Notice});
+        });
         try { await this.server.listen(); }
         catch {
             this.server.close();

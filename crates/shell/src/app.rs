@@ -3920,7 +3920,7 @@ impl App {
         if was == now {
             return;
         }
-        if was.home.xyos != now.home.xyos {
+        if was.home.xyos != now.home.xyos || was.home.xy_suggestions != now.home.xy_suggestions || was.home.notifications != now.home.notifications {
             self.xyos_reset();
         }
         if was.bar.tray_preview != now.bar.tray_preview {

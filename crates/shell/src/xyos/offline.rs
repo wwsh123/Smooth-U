@@ -209,6 +209,13 @@ fn save(binding: &Binding, day: Date, text: &str) -> Option<()> {
     result.ok()
 }
 
+// Wake the paired vault only after an explicit AI click. No user text in the URI.
+pub(super) fn wake_editor(dir: &Path) -> Option<()> {
+    let binding = Binding::load(dir)?;
+    let name = smooth_core::search::encode(binding.root.file_name()?.to_str()?);
+    util::open(&format!("obsidian://smooth-xyos?vault={name}&intent=compose")).then_some(())
+}
+
 pub(super) fn request(dir: &Path, q: &Value, cancel: &AtomicBool) -> Option<Value> {
     let binding = Binding::load(dir)?;
     let day = Date::of(util::local_now());

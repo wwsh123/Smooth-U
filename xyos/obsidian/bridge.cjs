@@ -12,7 +12,7 @@ function requireState(ok) {
 const endpointName = 'xyos-v1.endpoint';
 const pipe = secret => '\\\\.\\pipe\\smooth-xyos-' + secret.slice(0, 32);
 const identifier = /^[a-f0-9]{32}$/;
-const operations = new Set(['read', 'desk', 'draft', 'detail', 'start', 'pause', 'finish']);
+const operations = new Set(['read', 'desk', 'draft', 'compose', 'detail', 'start', 'pause', 'finish']);
 
 function parse(line, token) {
     const obj = JSON.parse(line);
@@ -21,6 +21,11 @@ function parse(line, token) {
     const keys = ['auth', 'v', 'op'];
     if (op === 'read' && local === true) {
         keys.push('local');
+    } else if (op==='compose') {
+        requireState(typeof text==='string' && text.trim() && text.length<=500 && !/[\r\n\0]/.test(text));
+        requireState(typeof obj.excerpt==='string' && obj.excerpt.length<=2400 && !obj.excerpt.includes('\0'));
+        requireState(typeof obj.received==='string' && /^\d{4}-\d\d-\d\d$/.test(obj.received));
+        keys.push('text','excerpt','received');
     } else if (op === 'draft') {
         requireState(typeof text === 'string' && text.trim() && !text.includes('\0') && Buffer.byteLength(text) <= 8192);
         keys.push('text');
@@ -29,7 +34,7 @@ function parse(line, token) {
         keys.push('key');
     }
     requireState(Object.keys(obj).every(k => keys.includes(k)));
-    return {op, key, text, local};
+    return op==='compose'?{op,text,excerpt:obj.excerpt,received:obj.received}:{op, key, text, local};
 }
 
 // An already listening companion in another vault must never be silently replaced.
