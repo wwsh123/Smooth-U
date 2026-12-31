@@ -42,10 +42,10 @@ impl Overlay {
         use smooth_core::live::around;
         let Some(l) = self.style.liquid.filter(|_| !self.suspended && (self.side != Side::Gone || self.hide_at.is_some())) else { return [None; 2] };
         let seen = |i: Island| self.side.shows(i) || self.carriers.iter().any(|c| c.0 == i && c.1.seen(now));
-        let bar = self.bar.iter().filter(|b| seen(b.0)).map(|b| &b.1);
-        let panels = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().chain(self.leaving.iter().map(|l| &l.0));
-        let rects = |s: &Surface| [s.glass.capture_rect(now), s.glass.target().rect];
-        let visible = |s: &&Surface| s.glass.visible() || s.glass.leaving();
+        let bar = self.bar.iter().filter(|b| seen(b.0)).map(|b| &b.1.glass).chain(self.backdrops());
+        let panels = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten().chain(self.leaving.iter().map(|l| &l.0)).map(|s| &s.glass);
+        let rects = |g: &Glass| [g.capture_rect(now), g.target().rect];
+        let visible = |g: &&Glass| g.visible() || g.leaving();
         let room = (4. + l.frost * 3.) * self.scale;
         let size = (self.m.w, self.m.h);
         [around(bar.filter(visible).flat_map(rects), room, size), around(panels.filter(visible).flat_map(rects), room, size)]
@@ -56,7 +56,7 @@ impl Overlay {
         if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > wall.w as i32 || y + h > wall.h as i32 || pixels.len() != w as usize * h as usize * 4 {
             return;
         }
-        let gpu = !self.surfaces().chain(self.cargo.iter()).any(|s| s.glass.software_lens()) && smooth_compose::liquid_gpu::LiquidGpu::patch(wall, at, &pixels);
+        let gpu = !self.glasses().any(Glass::software_lens) && smooth_compose::liquid_gpu::LiquidGpu::patch(wall, at, &pixels);
         if !gpu {
             let mut data = wall.bgra.clone();
             for (r, line) in pixels.chunks_exact(w as usize * 4).enumerate() {
@@ -66,8 +66,8 @@ impl Overlay {
             self.style.wall = Some(Bitmap::new(wall.w, wall.h, data));
         }
         let wall = self.style.wall.as_ref().unwrap();
-        for s in self.surfaces().chain(self.cargo.iter()) {
-            s.glass.update_wall(wall, gpu.then_some(at));
+        for g in self.glasses() {
+            g.update_wall(wall, gpu.then_some(at));
         }
     }
 }

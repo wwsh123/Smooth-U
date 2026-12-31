@@ -100,6 +100,51 @@ fn it_stretches_the_way_it_grows() {
     assert!(tall.abs() * 815.0 <= FLEX.0 + 0.01);
 }
 #[test]
+fn shared_glass_keeps_only_the_outer_shadow_across_restyles() {
+    let (_queue, gfx) = stage();
+    let outer = island(&gfx, WIDE);
+    let cell = island(&gfx, SMALL);
+    let palette = |dark| Palette::liquid(dark, smooth_shapes::color::rgb(0x387d92), 0.95);
+    let style = GlassStyle::new(&gfx, Backdrop::Live, 1.0, (0.8, 1.), (0., 1.)).unwrap();
+    for g in [&outer, &cell] {
+        g.style(&style, &palette(false)).unwrap();
+        g.show().unwrap();
+    }
+    for dark in [true, false] {
+        cell.bare(true, Duration::ZERO).unwrap();
+        cell.set_shadow(1., 5., 0.75).unwrap();
+        cell.style(&style, &palette(dark)).unwrap();
+        cell.bare(true, Duration::ZERO).unwrap();
+        assert!(outer.shadow.IsVisible().unwrap());
+        assert!(!cell.shadow.IsVisible().unwrap());
+        assert!(cell.own.content.IsVisible().unwrap());
+        cell.bare(false, Duration::from_millis(100)).unwrap();
+        assert!(cell.shadow.IsVisible().unwrap());
+        assert_eq!(cell.shadow_tuning.get(), Some((1., 5., 0.75)));
+    }
+}
+
+#[test]
+fn shared_cells_do_not_draw_their_own_liquid_bevel() {
+    let (_queue, gfx) = stage();
+    let cell = island(&gfx, SMALL);
+    let palette = Palette::liquid(false, smooth_shapes::color::rgb(0x387d92), 0.95);
+    let mut style = GlassStyle::new(&gfx, Backdrop::Solid, 1., (0.5, 1.), (0., 1.)).unwrap();
+    style.wall = Some(Bitmap::new(320, 180, vec![80; 320 * 180 * 4]));
+    style.liquid = Some(Liquid { refraction: 70., depth: 23., dispersion: 24., frost: 0., light_angle: -180., light_intensity: 10., splay: 40., border: 9. });
+    cell.show().unwrap();
+    cell.bare(true, Duration::ZERO).unwrap();
+    cell.style(&style, &palette).unwrap();
+    for grouped in [true, false, true, false] {
+        cell.bare(grouped, Duration::ZERO).unwrap();
+        cell.tick(Instant::now()).unwrap();
+        let lens = cell.lens.borrow();
+        assert_eq!(lens.as_ref().unwrap().visual.IsVisible().unwrap(), !grouped);
+        assert_eq!(cell.shadow.IsVisible().unwrap(), !grouped);
+    }
+}
+
+#[test]
 fn every_kind_of_glass_can_be_made() {
     let (_queue, gfx) = stage();
     for dark in [true, false] {

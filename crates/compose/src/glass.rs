@@ -345,6 +345,9 @@ impl Glass {
             let _ = l.visual.StopAnimation(h!("CenterPoint"));
             let _ = l.visual.SetBrush(None::<&CompositionBrush>);
         }
+        if let Some(l) = slot.as_ref().filter(|_| self.bare.get()) {
+            l.visual.SetIsVisible(false)?;
+        }
         drop(slot);
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
@@ -557,11 +560,20 @@ impl Glass {
     }
     /// Only what is in it can be seen, because it lies on glass that is there for several.
     pub fn bare(&self, on: bool, time: Duration) -> Result<()> {
-        if self.bare.replace(on) == on {
+        if self.bare.get() == on {
             return Ok(());
         }
-        let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
-        parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
+        // style() binds shadow opacity to an expression on every restyle. Hide the
+        // sprite itself so a shared pane never inherits its members' shadows.
+        self.shadow.SetIsVisible(!on)?;
+        if let Some(l) = self.lens.borrow_mut().as_mut().filter(|_| on) {
+            l.visual.SetIsVisible(false)?;
+            l.last = None;
+        }
+        let parts: [Visual; 3] = [self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
+        parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))?;
+        self.bare.set(on);
+        Ok(())
     }
     /// It ends where windows begin, so it throws no shadow on them.
     pub fn flat(&self) -> Result<()> {

@@ -77,7 +77,7 @@ impl Glass {
         }
     }
     pub(super) fn draw_lens(&self, now: Instant) -> Option<Instant> {
-        if !(self.visible() || self.leaving()) {
+        if self.bare.get() || !(self.visible() || self.leaving()) {
             return None;
         }
         let mut slot = self.lens.borrow_mut();

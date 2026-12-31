@@ -484,7 +484,7 @@ impl Overlay {
             // As in `refresh`, one that fails does not keep the others from it.
             done = done.and(s.redo(&cx, &self.style));
         }
-        for b in self.band.iter().chain(self.meter_glass.iter().map(|(_, g)| g)) {
+        for b in self.backdrops() {
             b.style(&self.style, &st.pal)?;
         }
         if !liquid {
@@ -516,13 +516,17 @@ impl Overlay {
         if self.style.liquid.is_some() {
             let params = Self::optics(l);
             self.style.liquid = Some(params);
-            for s in self.surfaces().chain(self.cargo.iter()) {
-                s.glass.tune(params);
+            for g in self.glasses() {
+                g.tune(params);
             }
         }
     }
-    fn surfaces(&self) -> impl Iterator<Item = &Surface> {
-        self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.tip].into_iter().flatten()).chain(self.leaving.iter().map(|l| &l.0))
+    fn backdrops(&self) -> impl Iterator<Item = &Glass> {
+        self.band.iter().chain(self.meter_glass.iter().map(|(_, g)| g))
+    }
+    fn glasses(&self) -> impl Iterator<Item = &Glass> {
+        let panels = [&self.pop, &self.sheet, &self.menu, &self.tip, &self.cargo].into_iter().flatten();
+        self.bar.iter().map(|b| &b.1.glass).chain(panels.map(|s| &s.glass)).chain(self.leaving.iter().map(|l| &l.0.glass)).chain(self.backdrops())
     }
 
     /// Keep maximised windows off the bar.
@@ -1665,7 +1669,7 @@ impl Overlay {
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
         }
-        for glass in self.band.iter().chain(self.meter_glass.iter().map(|(_, g)| g)) {
+        for glass in self.backdrops() {
             soon(glass.tick(now).ok().flatten());
         }
         let mut gone = false;
