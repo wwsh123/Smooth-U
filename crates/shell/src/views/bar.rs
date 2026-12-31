@@ -183,6 +183,19 @@ fn disk(st: &State) -> Option<Disk> {
     let one = all.next()?;
     Some(all.fold(one, |a, d| Disk { letter: ALL, free: a.free + d.free, total: a.total + d.total, busy: a.busy.max(d.busy), ..a }))
 }
+/// The memory readout always considers all fixed drives, independent of the disk island's selection.
+/// Partitions share the same activity, so take a maximum and group their letters only for the caption.
+fn busiest_drive(st: &State) -> Option<(u32, f32)> {
+    st.stats.disks.iter().filter_map(|d| Some((d.activity_drive?, d.busy))).max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+}
+
+pub(super) fn activity_caption(st: &State) -> (&'static str, String) {
+    let title = if smooth_core::i18n::chinese() { "最忙硬盘活动率" } else { "Busiest drive" };
+    let Some((id, load)) = busiest_drive(st) else { return (title, "–".to_owned()) };
+    let letters = st.stats.disks.iter().filter(|d| d.activity_drive == Some(id)).map(|d| format!("{}:", d.letter)).collect::<Vec<_>>().join("/");
+    (title, format!("{letters} {}", percent(load)))
+}
+
 /// The graphics card, and what there is to tell about it. Not every one knows its temperature.
 fn gpu(st: &State) -> (Option<&Gpu>, GpuShows) {
     let g = st.stats.gpus.first();
@@ -205,7 +218,15 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
         }
     };
     match i {
-        Island::Memory if s.mem_total > 0 => with_temp(percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used), s.temperatures.memory),
+        Island::Memory if s.mem_total > 0 => {
+            let memory = percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used);
+            if st.cfg.bar.temperatures != Showing::Hidden && s.temperatures.memory.is_none() {
+                let (title, value) = activity_caption(st);
+                format!("{memory} · {title} {value}")
+            } else {
+                with_temp(memory, s.temperatures.memory)
+            }
+        }
         Island::Cpu => with_temp(percent(s.cpu), s.temperatures.cpu),
         Island::Disk if st.cfg.bar.temperatures != Showing::Hidden && !s.temperatures.drives.is_empty() => s
             .temperatures
@@ -470,8 +491,14 @@ fn drive_rows(st: &State) -> [Option<f32>; 2] {
     [0, 1].map(|i| st.stats.temperatures.drives.get(i).and_then(|d| d.celsius).map(f32::from))
 }
 
+fn memory_lower(st: &State) -> String {
+    if let Some(t) = st.stats.temperatures.memory {
+        return degrees(st, t);
+    }
+    busiest_drive(st).map_or_else(|| "–".to_owned(), |(_, load)| percent_value(load).to_string())
+}
+
 fn stacked_meter(f: &mut Flow, st: &State, i: Island) {
-    let t = &st.stats.temperatures;
     let load = match i {
         Island::Cpu => Some(st.stats.cpu),
         Island::Memory => Some(part(st.stats.mem_used, st.stats.mem_total)),
@@ -479,7 +506,7 @@ fn stacked_meter(f: &mut Flow, st: &State, i: Island) {
     };
     let ink = load_color(&f.c, load.unwrap_or_default());
     let heat = |v: Option<f32>| v.map_or_else(|| "–".to_owned(), |v| degrees(st, v));
-    let lines = if let Some(v) = load { [percent_value(v).to_string(), heat(if i == Island::Cpu { t.cpu } else { t.memory })] } else { drive_rows(st).map(heat) };
+    let lines = if let Some(v) = load { [percent_value(v).to_string(), if i == Island::Cpu { heat(st.stats.temperatures.cpu) } else { memory_lower(st) }] } else { drive_rows(st).map(heat) };
     f.add(36.0, |ui, r| {
         let (x, y) = (r.cx(), r.cy());
         let body = match i {
@@ -2204,6 +2231,39 @@ mod tests {
                 st.cfg.bar.percent_rings = true;
             }
         }
+    }
+
+    #[test]
+    fn memory_follows_the_busiest_physical_drive_when_no_dimm_temperature_is_available() {
+        use super::*;
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.temperatures = Showing::Bar;
+        st.cfg.bar.drive = "C".to_string();
+        st.stats.mem_total = 100;
+        st.stats.mem_used = 72;
+        let volume = |letter, activity_drive, busy| Disk { letter, activity_drive, busy, ..Default::default() };
+        st.stats.disks = vec![volume('C', None, 0.)];
+        assert_eq!(memory_lower(&st), "–");
+        st.stats.disks = vec![volume('C', Some(0), 0.41), volume('D', Some(0), 0.41), volume('E', Some(1), 0.61)];
+        assert_eq!(memory_lower(&st), "61");
+        assert!(detail(&st, Island::Memory, 0).contains("E: 61%"));
+        let previous = meters(&st);
+        st.stats.disks[2].busy = 0.07;
+        assert_ne!(meters(&st)[0], previous[0]);
+        assert_eq!(memory_lower(&st), "41");
+        assert_eq!(activity_caption(&st).1, "C:/D: 41%");
+        st.stats.disks[2].busy = 0.41;
+        assert_eq!(busiest_drive(&st), Some((0, 0.41)));
+        st.stats.disks[2].busy = 1.;
+        assert_eq!(memory_lower(&st), "100");
+        st.stats.disks.iter_mut().for_each(|d| d.busy = 0.);
+        assert_eq!(memory_lower(&st), "0");
+        st.stats.temperatures.memory = Some(42.);
+        assert_eq!(memory_lower(&st), "42°");
+        assert!(!detail(&st, Island::Memory, 0).contains("C:"));
+        st.stats.temperatures.memory = None;
+        st.cfg.bar.temperatures = Showing::Hidden;
+        assert!(!detail(&st, Island::Memory, 0).contains("C:"));
     }
 
     #[test]

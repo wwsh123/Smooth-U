@@ -30,6 +30,8 @@ pub struct Disk {
     pub total: u64,
     /// How much of the time the drive it is on was at work, 0–1.
     pub busy: f32,
+    /// Physical drive backing a valid activity sample. No sample yet is distinct from an idle drive.
+    pub activity_drive: Option<u32>,
 }
 impl Disk {
     /// As Explorer calls it.
@@ -93,7 +95,7 @@ pub struct Sampler {
 /// The live bar always uses the nonblocking sampler instead.
 pub fn temperature_snapshot() -> Stats {
     let mut sampler = Sampler::default();
-    let ask = Ask { temperatures: true, ..Default::default() };
+    let ask = Ask { temperatures: true, disks: true, disk_activity: true, ..Default::default() };
     let mut stats = sampler.sample(&ask);
     for _ in 0..12 {
         std::thread::sleep(Duration::from_millis(400));
@@ -183,6 +185,7 @@ impl Sampler {
     pub fn rest(&mut self) {
         self.cards.rest();
         self.utility = None;
+        self.drives.clear();
         self.thermometer = Default::default();
         self.clear_top();
     }
@@ -194,7 +197,10 @@ impl Sampler {
             let Some(n) = drive(d.letter) else { continue };
             let Some(now) = seen.get(&n).copied().or_else(|| drive_times(n)) else { continue };
             seen.insert(n, now);
-            d.busy = self.drives.get(&n).map_or(0.0, |was| busy(*was, now));
+            if let Some(&was) = self.drives.get(&n).filter(|was| now.1 > was.1 && now.0 >= was.0) {
+                d.busy = busy(was, now);
+                d.activity_drive = Some(n);
+            }
         }
         self.drives = seen;
     }
@@ -383,7 +389,7 @@ pub(crate) fn disk(letter: char) -> Option<Disk> {
         GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None).ok()?;
         let mut b = [0u16; 64];
         let _ = GetVolumeInformationW(&root, Some(&mut b), None, None, None, None);
-        (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, busy: 0.0 })
+        (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, ..Default::default() })
     }
 }
 

@@ -1069,9 +1069,9 @@ fn islands(l: &mut List) {
     };
     l.toggle(label, hint, cfg.bar.group_meters, |c| c.bar.group_meters ^= true);
     let (label, hint, details, on_bar) = if smooth_core::i18n::chinese() {
-        ("硬件温度", "CPU、内存下排显示温度，硬盘按物理盘分两行。", "仅详情", "图标内")
+        ("硬件温度", "CPU 和内存下排显示温度。无内存温度时，显示最忙硬盘的活动率。", "仅详情", "图标内")
     } else {
-        ("Hardware temperatures", "Below CPU and memory usage. One row per drive.", "Details", "In icons")
+        ("Hardware temperatures", "Show temperatures below usage. If RAM temperature is unavailable, show the busiest drive’s activity.", "Details", "In icons")
     };
     l.pick(label, hint, picks!(cfg.bar.temperatures, bar.temperatures; tr("Off") => Showing::Hidden, details => Showing::Panel, on_bar => Showing::Bar));
     l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));

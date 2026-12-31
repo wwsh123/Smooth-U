@@ -1021,11 +1021,14 @@ impl App {
                 };
                 let (disk, gpu) = (self.shows(|i| i == Island::Disk), self.shows(|i| i == Island::Gpu));
                 let (disks, card) = (widget == Some(Island::Disk), widget == Some(Island::Gpu));
+                // The memory icon can show the busiest physical drive even when the disk icon is hidden.
+                let memory_disk =
+                    self.st.cfg.bar.temperatures != Showing::Hidden && self.st.stats.temperatures.memory.is_none() && (widget == Some(Island::Memory) || self.shows(|i| i == Island::Memory));
                 let ask = stats::Ask {
-                    disks: disks || disk,
+                    disks: disks || disk || memory_disk,
                     temperatures: self.st.cfg.bar.temperatures != Showing::Hidden
                         && (widget.is_some_and(|i| matches!(i, Island::Cpu | Island::Memory | Island::Disk)) || self.shows(|i| matches!(i, Island::Cpu | Island::Memory | Island::Disk))),
-                    disk_activity: disks || disk && self.st.cfg.bar.disk == DiskShows::Activity,
+                    disk_activity: memory_disk || disks || disk && self.st.cfg.bar.disk == DiskShows::Activity,
                     adapter: self.st.cfg.bar.adapter.clone(),
                     gpu: card || gpu,
                     card: self.st.cfg.bar.card.clone(),

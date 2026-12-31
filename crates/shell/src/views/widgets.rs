@@ -96,7 +96,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let s = &st.stats;
             meter_title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, part(s.mem_used, s.mem_total), tr("in use"));
-            sensor_line(ui, &mut a, s.temperatures.memory);
+            if st.cfg.bar.temperatures != Showing::Hidden && s.temperatures.memory.is_none() {
+                let (title, value) = activity_caption(st);
+                let row = a.cut_top(32.).inset(0., 4.);
+                ui.text(title, row, 13., 600, ui.c.text);
+                ui.right(&value, row, 13., 600, ui.c.accent.mix(ui.c.text, 0.30));
+            } else {
+                sensor_line(ui, &mut a, s.temperatures.memory);
+            }
             top(ui, a, By::Memory);
         }
         Island::Cpu => {
