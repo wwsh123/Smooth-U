@@ -354,6 +354,9 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 i(if x.pinned { g::UNPIN } else { g::PIN }, if x.pinned { tr("Unpin") } else { tr("Keep") }, Act::StashPin(*id)),
                 None,
             ];
+            if st.cfg.home.xyos && matches!(x.kind, StashKind::Text(_)) {
+                v.push(i(g::EDIT, crate::xyos::label("发送到逍遥随手记…", "Preview in XYOS…"), Act::Xyos(crate::xyos::Action::Stash(*id))));
+            }
             match &x.kind {
                 StashKind::Files(f) => {
                     if let Some(f) = f.first() {

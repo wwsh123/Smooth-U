@@ -174,7 +174,7 @@ pub fn draw(ui: &mut Ui) {
                 .map(|t| {
                     let (name, n) = match t {
                         Tab::Stash => (tr("Stash"), 0),
-                        Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
+                        Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count() + st.xyos.count()),
                         Tab::Notes => (tr("Notifications"), st.unread()),
                         Tab::Lyrics => (tr("Lyrics"), 0),
                     };
@@ -479,7 +479,7 @@ fn actions_height(st: &State, t: Tab) -> f32 {
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
-        Tab::Todo => st.todos.len(),
+        Tab::Todo => st.todos.len() + st.xyos.rows(st.cfg.home.xyos),
         Tab::Lyrics => st.lyrics.as_ref().map_or(0, |l| l.len()),
         Tab::Notes => st.note_rows().len(),
     }
@@ -538,6 +538,9 @@ pub fn body(ui: &mut Ui) {
             ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
         Tab::Todo => {
+            if st.cfg.home.xyos {
+                crate::xyos::draw(ui, &mut a, h);
+            }
             for (i, t) in st.todos.iter().enumerate() {
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
@@ -553,6 +556,9 @@ pub fn body(ui: &mut Ui) {
                 }
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
+                if st.cfg.home.xyos && !t.done {
+                    crate::xyos::draft_button(ui, &mut r, crate::xyos::Action::Todo(i, t.clone()));
+                }
                 ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
             }
         }
@@ -775,6 +781,9 @@ pub fn day(ui: &mut Ui) {
         ui.text(when, r.cut_left(wide), 12.5, 600, c.dim);
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
+            if st.cfg.home.xyos {
+                crate::xyos::draft_button(ui, &mut r, crate::xyos::Action::Event(*k, st.own[*k].clone()));
+            }
         }
         if let Some(link) = link.as_ref().filter(|_| !past) {
             let w = ui.p.measure(tr("Join"), 12.5, 600) + 22.0;

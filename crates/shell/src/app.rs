@@ -136,6 +136,7 @@ pub enum Tick {
     Devices,
     Weather,
     Calendars,
+    Xyos,
     Github,
     Limits,
     Agents,
@@ -970,6 +971,7 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::Xyos => self.xyos_refresh(),
             Tick::Chat => self.chat_due(),
             Tick::Arrange => self.preview_frame(),
             Tick::StartGroup => self.arm_start_group(),
@@ -2042,6 +2044,7 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
+            Msg::Xyos(reply) => self.xyos_reply(reply),
             Msg::Events(_, v) => {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
@@ -3155,6 +3158,9 @@ impl App {
             }
             What::Clips => self.open_clips(),
             What::Home | What::Calendar => {
+                if self.st.cfg.home.xyos {
+                    self.later(Tick::Xyos, 0);
+                }
                 // Without the music card there would be no button to leave them.
                 if !self.st.cfg.home.media && self.st.tab == Tab::Lyrics {
                     self.st.tab = Tab::Stash;
@@ -3231,6 +3237,10 @@ impl App {
         self.shown.tip = None;
         let origin = self.release_start();
         let Some(p) = self.shown.panel.take() else { return };
+        if matches!(p.what, What::Home | What::Calendar) && self.st.cfg.home.xyos {
+            self.cancel(Tick::Xyos);
+            self.st.xyos.hide();
+        }
         self.cover();
         match p.what {
             What::Switcher => self.clear_switch(),
@@ -3905,6 +3915,9 @@ impl App {
         let now = self.st.cfg.clone();
         if was == now {
             return;
+        }
+        if was.home.xyos != now.home.xyos {
+            self.xyos_reset();
         }
         if was.bar.tray_preview != now.bar.tray_preview {
             self.stop_tray_hover();

@@ -206,6 +206,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
         }
         "calendar" => What::Calendar,
+        "xyos" => {
+            st.cfg.home.xyos = true;
+            st.cfg.home.media = false;
+            st.tab = Tab::Todo;
+            st.xyos = crate::xyos::demo(st.today());
+            What::Home
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;

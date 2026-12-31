@@ -1,5 +1,7 @@
 # Smooth U
 
+> **个人分支 · 可选逍遥 OS 联动**　默认关闭。[安装、关闭、操作和保留联动的更新方法](docs/xyos.md)。下方原版下载链接指向 Walifun 的发布包，未包含此分支的联动功能。
+
 **Windows 11 上的悬浮任务栏与开始菜单**　·　[下载最新版](https://github.com/Walifun/Smooth-U/releases/latest)　·　[中文使用指南](docs/zh-CN.md)　·　[English](docs/en.md)　·　[更新日志](CHANGELOG.md)
 
 ![Smooth U 的悬浮栏，包含系统监控、时钟、输入法、媒体胶囊和窗口按钮](docs/images/u-bar.png)

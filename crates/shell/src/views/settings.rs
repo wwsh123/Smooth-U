@@ -598,6 +598,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.timer",
             "home.stash",
             "home.todo",
+            "home.xyos",
             "home.notifications",
             "home.calendar",
             "home.focus_minutes",
@@ -1220,6 +1221,9 @@ fn home(l: &mut List) {
     l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
     l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
     l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
+    l.toggle("逍遥 OS · XYOS", crate::xyos::label("需启用 Obsidian 配套插件，显示待办和日程", "Needs the Obsidian companion for tasks and events"), cfg.home.xyos, |c| {
+        c.home.xyos ^= true
+    });
     l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
     l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
     l.section(tr("Timer and focus"));

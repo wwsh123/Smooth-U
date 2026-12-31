@@ -350,6 +350,7 @@ pub enum Act {
     Sort(Sort),
     /// Draw on a picture.
     Edit(String),
+    Xyos(crate::xyos::Action),
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
@@ -781,6 +782,7 @@ pub struct State {
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
+    pub xyos: crate::xyos::Bridge,
     pub todos: Vec<Todo>,
     pub stash: Stash,
     pub screen: ScreenTime,
@@ -990,6 +992,7 @@ impl State {
             towns: vec![],
             events: vec![],
             own: vec![],
+            xyos: Default::default(),
             todos: vec![],
             stash: Default::default(),
             screen: Default::default(),
@@ -1571,7 +1574,7 @@ impl State {
     /// What there is on one day: events of the calendars, and own ones with their numbers.
     fn planned(&self, day: Date) -> (impl Iterator<Item = &Event>, impl Iterator<Item = (usize, &OwnEvent)>) {
         let (a, b) = (day.at(0), day.add(1).at(0));
-        (self.events.iter().filter(move |e| e.start < b && e.end.max(e.start + 1) > a), self.own.iter().enumerate().filter(move |(_, e)| e.start >= a && e.start < b))
+        (self.events.iter().chain(self.xyos.blocks()).filter(move |e| e.start < b && e.end.max(e.start + 1) > a), self.own.iter().enumerate().filter(move |(_, e)| e.start >= a && e.start < b))
     }
     /// How many that are, for the dots under a day. More than `most` are not counted.
     pub fn count(&self, day: Date, most: usize) -> usize {

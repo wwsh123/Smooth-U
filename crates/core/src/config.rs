@@ -985,6 +985,8 @@ pub struct Home {
     pub timer: bool,
     pub stash: bool,
     pub todo: bool,
+    /// Opt in on this computer only. No task data is stored in the configuration.
+    pub xyos: bool,
     pub notifications: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
@@ -1380,6 +1382,7 @@ impl Default for Home {
             timer: true,
             stash: true,
             todo: true,
+            xyos: false,
             notifications: true,
             calendar: true,
             focus_minutes: 25,
