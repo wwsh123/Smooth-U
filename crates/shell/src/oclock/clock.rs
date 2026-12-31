@@ -24,6 +24,7 @@ pub enum Why {
     Focus,
     Task,
     Gap,
+    Earlier,
     Later,
     Typing,
     Manual,
@@ -42,6 +43,7 @@ impl Why {
             Self::Focus => label("衔接本轮专注", "At focus boundary"),
             Self::Task => label("逍遥任务正在计时", "Active XYOS task"),
             Self::Gap => label("趁任务间隙休息", "Between tasks"),
+            Self::Earlier => label("已按你的选择提前", "Moved earlier"),
             Self::Later => label("已按你的选择延后", "Snoozed"),
             Self::Typing => label("等待输入停顿", "Finishing input"),
             Self::Manual => label("主动休息", "Manual break"),
@@ -72,7 +74,7 @@ impl Context {
     }
 }
 
-pub const MAX_DELAY: u32 = 30;
+pub const MAX_DELAY: i32 = 30;
 
 #[derive(Default)]
 pub struct Clock {
@@ -90,7 +92,7 @@ pub struct Clock {
     // Snapshot the estimated active-time deadline when first dragged. Never
     // accumulate per-pointer deltas or write this one-cycle choice to config.
     anchor: Option<u32>,
-    delay: u32,
+    delay: i32,
     grace: u32,
     busy: bool,
     away_secs: u32,
@@ -106,28 +108,42 @@ impl Clock {
     pub fn reset(&mut self) {
         *self = Self { paused: self.paused, last: self.last, noted: self.noted, pending: self.pending, ..Self::default() };
     }
-    pub fn delay(&self) -> u32 {
+    pub fn delay(&self) -> i32 {
         self.delay
     }
     pub fn adjustable(&self) -> bool {
         !self.paused && !self.resting() && !matches!(self.why, Why::Presentation | Why::Meeting)
     }
-    pub fn set_delay(&mut self, minutes: u32) {
-        let minutes = minutes.min(MAX_DELAY);
-        if !self.adjustable() || minutes == self.delay {
+    fn adjustment_reason(&self) -> Why {
+        if self.delay < 0 {
+            Why::Earlier
+        } else {
+            Why::Later
+        }
+    }
+    pub fn set_delay(&mut self, minutes: i32) {
+        if !self.adjustable() {
             return;
         }
         let initial = if self.phase == Phase::Warn { self.worked } else { self.worked + self.left };
-        let anchor = *self.anchor.get_or_insert(initial);
+        let anchor = self.anchor.unwrap_or(initial);
+        // Keep at least one active second before the regular warning. Once the
+        // warning is visible, only postponement is available.
+        let available = anchor.saturating_sub(self.worked).saturating_sub(1) / 60;
+        let minutes = minutes.clamp(-(available as i32).min(MAX_DELAY), MAX_DELAY);
+        if self.delay == minutes {
+            return;
+        }
+        self.anchor = Some(anchor);
         self.delay = minutes;
-        self.goal = anchor + minutes * 60;
+        self.goal = anchor.saturating_add_signed(minutes * 60);
         self.left = self.goal.saturating_sub(self.worked);
         self.phase = Phase::Work;
         if minutes == 0 {
             self.anchor = None;
             self.why = Why::Normal;
         } else {
-            self.why = Why::Later;
+            self.why = self.adjustment_reason();
         }
         if self.left > 120 {
             self.announced = false;
@@ -164,7 +180,7 @@ impl Clock {
         let early = work - margin;
         let late = work + margin;
         if let Some(anchor) = self.anchor {
-            return (anchor + self.delay * 60, Why::Later);
+            return (anchor.saturating_add_signed(self.delay * 60), self.adjustment_reason());
         }
         if self.snooze > 0 {
             return (self.snooze, Why::Later);
@@ -218,7 +234,7 @@ impl Clock {
             self.phase = Phase::Work;
             self.why = Why::Idle;
             self.left = if let Some(anchor) = self.anchor {
-                anchor + self.delay * 60
+                anchor.saturating_add_signed(self.delay * 60)
             } else if self.snooze > 0 {
                 self.snooze
             } else if self.goal > 0 {
@@ -273,6 +289,8 @@ impl Clock {
                 rest
             };
             self.phase = Phase::Warn;
+            self.anchor = None;
+            self.delay = 0;
             self.left = 15;
             self.grace = 15;
         } else if self.left <= 120 && !self.announced && !self.busy && !c.fullscreen {
@@ -355,6 +373,42 @@ mod tests {
         assert_eq!((clock.why, clock.phase), (Why::Presentation, Phase::Work));
         step(&mut clock, 4, Context::default());
         assert_eq!((clock.phase, clock.left), (Phase::Warn, 15));
+    }
+    #[test]
+    fn earlier_and_later_share_a_single_baseline() {
+        let mut clock = active(99);
+        step(&mut clock, 1, Context::default());
+        clock.set_delay(-10);
+        assert_eq!((clock.worked, clock.left, clock.why), (100, 1700, Why::Earlier));
+        step(&mut clock, 2, Context { running: true, ..Default::default() });
+        assert_eq!(clock.left, 1699);
+        clock.set_delay(5);
+        assert_eq!(clock.left, 2599);
+        clock.set_delay(-45);
+        assert_eq!((clock.delay(), clock.left), (-30, 499));
+        step(&mut clock, 3, Context { idle: 150, ..Default::default() });
+        assert_eq!(clock.left, 499);
+        clock.set_delay(0);
+        step(&mut clock, 4, Context::default());
+        assert_eq!((clock.worked, clock.left, clock.why), (102, 2298, Why::Normal));
+    }
+    #[test]
+    fn early_drag_never_skips_the_warning() {
+        let mut clock = active(2278);
+        step(&mut clock, 1, Context::default());
+        assert_eq!(clock.left, 121);
+        clock.set_delay(i32::MIN);
+        assert_eq!((clock.delay(), clock.left, clock.phase), (-2, 1, Phase::Work));
+        step(&mut clock, 2, Context::default());
+        assert_eq!((clock.phase, clock.left, clock.why), (Phase::Warn, 15, Why::Earlier));
+        clock.set_delay(-5);
+        assert_eq!((clock.phase, clock.left, clock.delay()), (Phase::Warn, 15, 0));
+        clock.set_delay(1);
+        assert_eq!((clock.phase, clock.left), (Phase::Work, 60));
+        let mut clock = active(2339);
+        step(&mut clock, 1, Context::default());
+        clock.set_delay(-1);
+        assert_eq!((clock.left, clock.delay()), (60, 0));
     }
     #[test]
     fn drag_is_absolute_for_one_cycle_and_preserves_elapsed_time() {

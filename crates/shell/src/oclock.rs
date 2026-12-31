@@ -11,7 +11,9 @@ use crate::state::{Act, Slide, What};
 use crate::ui::{Kind, Role, Ui};
 use crate::views::topic;
 use crate::xyos::label;
-pub use clock::{Clock, MAX_DELAY};
+pub use clock::Clock;
+use clock::MAX_DELAY;
+pub const DELAY_STEPS: f32 = (2 * MAX_DELAY) as f32;
 use smooth_compose::Gfx;
 use smooth_core::{rect, Rect};
 use smooth_platform::{privacy, util, wins};
@@ -30,6 +32,7 @@ pub enum Command {
     Close,
     Start,
     Later(u32),
+    Automatic,
     Toggle,
     Save,
 }
@@ -272,6 +275,7 @@ impl App {
         let c = &mut self.st.rest;
         let phase = c.phase;
         match action {
+            Command::Automatic => return self.delay_break(0.5),
             Command::Status if phase == Phase::Work => self.breaks.journal = !self.breaks.journal,
             Command::Close => {
                 self.breaks.journal = false;
@@ -328,13 +332,19 @@ pub fn delay_range(track: Rect, value: f32, x: f32) -> Rect {
     rect(track.x + offset, track.y, travel, track.h)
 }
 
+fn delay_position(minutes: i32) -> f32 {
+    0.5 + minutes as f32 / DELAY_STEPS
+}
+fn delay_minutes(v: f32) -> i32 {
+    ((v.clamp(0., 1.) - 0.5) * DELAY_STEPS).round() as i32
+}
 impl App {
     pub fn delay_break(&mut self, v: f32) {
         if !self.breaks.enabled || !v.is_finite() {
             return;
         }
         let before = self.st.rest.delay();
-        self.st.rest.set_delay((v.clamp(0., 1.) * clock::MAX_DELAY as f32).round() as u32);
+        self.st.rest.set_delay(delay_minutes(v));
         if self.st.rest.delay() != before {
             self.dirty |= topic::TIMER;
             if self.st.rest.delay() == 0 || self.breaks.windows.mode() == Some(Mode::Warn) {
@@ -368,7 +378,12 @@ pub fn home(ui: &mut Ui, mut a: Rect) {
         ui.text(&worked, rect(row.x + 3., row.y - 6., row.w, 17.), 12., 600, colors.text);
         a = rect(row.x, row.y + 12., row.w, 22.);
     } else {
-        ui.text(&worked, row, 13.5, 600, colors.text);
+        let mut line = row;
+        let width = (ui.p.measure(&worked, 13.5, 600) + 8.).min(row.w);
+        ui.text(&worked, line.cut_left(width), 13.5, 600, colors.text);
+        if !matches!(c.why, Why::Normal | Why::Earlier | Why::Later | Why::Paused | Why::Meeting | Why::Presentation) && c.phase == Phase::Work {
+            ui.text(c.why.text(), line, 11., 400, colors.dim);
+        }
         a.cut_top(4.);
     }
     let note = if c.pending {
@@ -385,7 +400,7 @@ pub fn home(ui: &mut Ui, mut a: Rect) {
         ui.text(&text, a.inset(4., 0.), 12.5, 500, colors.dim);
         return;
     }
-    let v = c.delay() as f32 / clock::MAX_DELAY as f32;
+    let v = delay_position(c.delay());
     let track = a;
     let thumb = thumb_width(track);
     let radius = track.h / 2.;
@@ -397,21 +412,25 @@ pub fn home(ui: &mut Ui, mut a: Rect) {
     } else {
         format!("{}  {}  {}", label("预计", "Break in"), c.display(), label("后休息", ""))
     };
-    if compact {
-        let side = if v < 0.5 { rect(chip.right(), track.y, track.right() - chip.right(), track.h) } else { rect(track.x, track.y, x, track.h) };
-        let by = if c.delay() == 0 { label("右拖延长", "Drag").to_owned() } else { format!("+{}m", c.delay()) };
-        ui.center(&by, side, 10.5, 500, colors.dim);
-    } else if c.delay() == 0 {
-        let mut tail = rect(chip.right() + 9., track.y, track.w - thumb - 19., track.h);
-        let hint = tail.cut_right(91.);
-        ui.right(label("右拖延长", "Drag to delay"), hint, 12., 500, colors.dim);
-        if c.why != Why::Normal {
-            ui.text(c.why.text(), tail, 11.5, 400, colors.dim);
+    let left = rect(track.x, track.y, x, track.h);
+    let right = rect(chip.right(), track.y, track.right() - chip.right(), track.h);
+    if c.delay() == 0 {
+        if compact {
+            ui.center(label("提前", "−"), left, 10.5, 500, colors.dim);
+            ui.center(label("延后", "+"), right, 10.5, 500, colors.dim);
+        } else {
+            ui.center(label("左拖提前", "Earlier"), left, 12., 500, colors.dim);
+            ui.center(label("右拖延后", "Later"), right, 12., 500, colors.dim);
         }
     } else {
-        let space = if v < 0.5 { rect(chip.right() + 6., track.y, track.right() - chip.right() - 12., track.h) } else { rect(track.x + 6., track.y, x - 12., track.h) };
-        let extra = format!("{} {} {}", label("已延长", "Added"), c.delay(), label("分钟", "min"));
-        ui.center(&extra, space, 12., 600, colors.accent);
+        let side = if c.delay() < 0 { right } else { left };
+        if compact {
+            ui.center(&format!("{:+}m", c.delay()), side, 10.5, 600, colors.accent);
+        } else {
+            let action = if c.delay() < 0 { label("已提前", "Earlier by") } else { label("已延后", "Later by") };
+            let by = format!("{} {} {}", action, c.delay().abs(), label("分钟", "min"));
+            ui.center(&by, side, 12., 600, colors.accent);
+        }
     }
     ui.p.fill(chip, radius, colors.accent);
     let mut inside = chip.inset(if compact { 3. } else { 9. }, 0.);
@@ -424,12 +443,14 @@ pub fn home(ui: &mut Ui, mut a: Rect) {
         }
     }
     ui.center(&eta, inside, if compact { 11. } else { 12.5 }, 600, colors.on_accent);
-    let spot = ui.spot(track, label("延长本轮工作时间", "Delay this break"), 15., Act::Slide(Slide::BreakDelay));
+    let spot = ui.spot(track, label("调整本轮休息时间", "Adjust this break"), 15., Act::Slide(Slide::BreakDelay));
+    spot.alt = Act::Oclock(Command::Automatic);
     spot.role = Role::Slider;
     spot.glow = None;
     spot.value = v;
-    spot.detail = format!("{eta} · +{} {}", c.delay(), label("分钟", "min"));
-    spot.tip = Some(label("右拖最多延长 30 分钟，拖回最左端恢复动态安排", "Drag up to 30 min. Move back to zero for automatic timing.").into());
+    spot.detail = format!("{eta} · {:+} {}", c.delay(), label("分钟", "min"));
+    let help = label("左拖提前，右拖延后，回到中间或右键恢复自动", "Left for earlier, right for later. Center or right-click to reset.");
+    spot.tip = Some(format!("{} · {help}", c.why.text()));
 }
 
 /// No screen contents, task names, draft data or simulated rest.
@@ -483,6 +504,17 @@ mod controls {
     use crate::ui::tests::{screen, state, Easel};
 
     #[test]
+    fn drag_round_trips_every_minute_in_both_directions() {
+        assert_eq!(delay_position(0), 0.5);
+        for minute in -MAX_DELAY..=MAX_DELAY {
+            let at = delay_position(minute);
+            assert_eq!(delay_minutes(at), minute);
+            assert_eq!(delay_minutes(at - 1. / DELAY_STEPS), (minute - 1).max(-MAX_DELAY));
+            assert_eq!(delay_minutes(at + 1. / DELAY_STEPS), (minute + 1).min(MAX_DELAY));
+        }
+    }
+
+    #[test]
     fn drag_preserves_grip_even_at_handle_edges() {
         for track in [rect(-240., 18., 400., 30.), rect(330., 10., 194., 22.)] {
             let thumb = thumb_width(track);
@@ -491,7 +523,8 @@ mod controls {
                     let x = track.x + (track.w - thumb) * v + grip;
                     let range = delay_range(track, v, x);
                     assert!(((x - range.x) / range.w - v).abs() < 0.0001);
-                    assert_eq!(((range.right() - range.x) / range.w * MAX_DELAY as f32).round(), 30.);
+                    assert_eq!(delay_minutes((range.right() - range.x) / range.w), MAX_DELAY);
+                    assert_eq!(delay_minutes(0.), -MAX_DELAY);
                 }
             }
         }
@@ -511,9 +544,17 @@ mod controls {
             let out = draw(&st, h);
             let slider = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::BreakDelay))).unwrap();
             assert!(slider.detail.contains("48:20"));
-            assert!((slider.value - 1. / 3.).abs() < 0.0001);
+            assert_eq!(delay_minutes(slider.value), 10);
             assert!(slider.r.bottom() <= h);
             assert!(out.spots.iter().any(|s| matches!(s.role, Role::Toggle(true))));
+        }
+        st.rest.set_delay(-10);
+        for h in [HOME_HEIGHT, 44.] {
+            let out = draw(&st, h);
+            let slider = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::BreakDelay))).unwrap();
+            assert!(slider.detail.contains("28:20"));
+            assert_eq!(delay_minutes(slider.value), -10);
+            assert!(matches!(slider.alt, Act::Oclock(Command::Automatic)));
         }
         let out = draw(&st, HOME_HEIGHT);
         let Act::Set(toggle) = &out.spots[0].act else { panic!() };

@@ -1853,7 +1853,7 @@ impl App {
         let Some((w, slot, p)) = self.focus else { return false };
         let Some(n) = self.index(w) else { return false };
         let Some((Act::Slide(s), v)) = self.screens[n].spot(slot, p).map(|(s, _)| (s.act.clone(), s.value)) else { return false };
-        let by = if s == Slide::BreakDelay { by.signum() / crate::oclock::MAX_DELAY as f32 } else { by };
+        let by = if s == Slide::BreakDelay { by.signum() / crate::oclock::DELAY_STEPS } else { by };
         self.slide_to(&s, (v + if self.leftward(&s) { -by } else { by }).clamp(0.0, 1.0));
         self.slide_end(&s);
         true
