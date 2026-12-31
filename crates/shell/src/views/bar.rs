@@ -282,8 +282,11 @@ fn limit_rings(ui: &Ui, r: Rect, all: &[Window], radius: f32, width: f32, quiet:
 pub fn part(used: u64, total: u64) -> f32 {
     used as f32 / total.max(1) as f32
 }
+fn percent_value(v: f32) -> u32 {
+    (v.clamp(0.0, 1.0) * 100.0).round() as u32
+}
 pub fn percent(v: f32) -> String {
-    smooth_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32)
+    smooth_core::i18n::percent(percent_value(v))
 }
 pub fn load_color(c: &Palette, v: f32) -> Color {
     if v > 0.92 {
@@ -332,6 +335,39 @@ fn wide_speed(bar: &Bar) -> String {
     speed(bar, if bar.bits { 11.1e6 } else { 93.1e6 })
 }
 
+/// Upload above download, with no separate arrow column. Size the two rows together.
+fn traffic(f: &mut Flow, st: &State, form: Meters) {
+    let c = f.c;
+    let bar = &st.cfg.bar;
+    let up = speed(bar, st.stats.up);
+    let down = speed(bar, st.stats.down);
+    let upload = c.accent.mix(c.text, 0.30);
+    let wide = wide_speed(bar);
+    if f.down {
+        for (i, (line, col)) in [(&up, upload), (&down, c.text)].into_iter().enumerate() {
+            let (n, unit) = line.rsplit_once(' ').unwrap_or((line, ""));
+            f.text(n, 14.0, 600, col);
+            f.text(unit, 11.0, 400, col);
+            if i == 0 {
+                f.gap(3.0);
+            }
+        }
+    } else if form == Meters::Full {
+        f.sized(&down, &wide, 13.0, 600, c.text);
+        f.gap(9.0);
+        f.sized(&up, &wide, 13.0, 600, upload);
+    } else {
+        // Fix the footprint across changes of unit. Use the same type size on both lines.
+        let w = f.wide(&wide, 12.0, 600).ceil() + 1.0;
+        f.add(w, |ui, r| {
+            let longest = ui.p.measure(&up, 13.5, 600).max(ui.p.measure(&down, 13.5, 600));
+            let size = fitted_size(13.5, longest, w - 0.5);
+            ui.center(&up, r.offset(0.0, -8.0), size, 600, upload);
+            ui.center(&down, r.offset(0.0, 8.0), size, 600, c.text);
+        });
+    }
+}
+
 /// Stands for the graphics card, for which the font has no sign.
 const CARD: char = '\0';
 fn sign(ui: &Ui, glyph: char, r: Rect, size: f32, col: Color) {
@@ -354,26 +390,94 @@ fn gauge(f: &mut Flow, v: f32, glyph: char) {
         sign(ui, glyph, r, 10.0, c.dim);
     });
 }
-/// Reserve the same space from 0% through 100%, including on upright bars.
+/// Only the resting bar drops the percent sign. Tooltips keep the complete value and unit.
 const DIAL: f32 = 34.0;
 const DIAL_EDGE: f32 = (H - DIAL) / 2.0;
+fn fitted_size(size: f32, width: f32, room: f32) -> f32 {
+    (size * (room / width.max(1.0)).min(1.0) * 4.0).floor() / 4.0
+}
+fn readout(ui: &Ui, r: Rect, value: Option<f32>, size: f32, room: f32) {
+    let label = value.map_or_else(|| "–".to_owned(), |v| percent_value(v).to_string());
+    let fit = fitted_size(size, ui.p.measure(&label, size, 600), room);
+    ui.center(&label, r, fit, 600, ui.c.text);
+}
 fn percent_ring(f: &mut Flow, value: Option<f32>, fill: Color, track: Color) {
     f.add(DIAL, |ui, r| {
-        let label = value.map_or_else(|| "–".to_owned(), percent);
-        let width = ui.p.measure(&label, 12.0, 600).max(1.0);
-        // Keep the text clear of the inner arc even with localized percent signs.
-        let size = (12.0 * ((DIAL - 9.0) / width).min(1.0) * 4.0).floor() / 4.0;
         ui.p.ring(r.cx(), r.cy(), (DIAL - 2.4) / 2.0, 2.4, value.unwrap_or_default(), fill, track);
-        ui.center(&label, r, size, 600, ui.c.text);
+        readout(ui, r, value, 15.0, 24.0);
     });
 }
-fn meter_ring(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>) {
+
+/// A processor has pins on all four sides. The memory module has a keyed contact strip below.
+fn chip(f: &mut Flow, cpu: bool, load: Option<f32>) {
+    let ink = load_color(&f.c, load.unwrap_or_default());
+    f.add(DIAL, |ui, r| {
+        let (x, y) = (r.cx(), r.cy());
+        let body = if cpu {
+            for pin in [-7.5, -2.5, 2.5, 7.5] {
+                for edge in [-16.0, 12.0] {
+                    ui.p.fill(rect(x + pin - 1.0, y + edge, 2.0, 4.0), 1.0, ink);
+                    ui.p.fill(rect(x + edge, y + pin - 1.0, 4.0, 2.0), 1.0, ink);
+                }
+            }
+            r.center(26.0, 26.0)
+        } else {
+            for pin in [-13.0, -9.0, -5.0, -1.0, 3.0, 9.0, 13.0] {
+                ui.p.fill(rect(x + pin - 1.25, y + 9.0, 2.5, 4.0), 0.6, ink);
+            }
+            r.center(34.0, 22.0).offset(0.0, -1.5)
+        };
+        ui.p.fill(body, 4.0, ink.alpha(0.07));
+        ui.p.stroke(body, 4.0, 1.8, ink);
+        readout(ui, body, load, 15.0, body.w - 6.0);
+    });
+}
+fn meter_icon(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>) {
     let c = f.c;
+    if matches!(glyph, g::CPU | g::MEMORY) {
+        if form == Meters::Number {
+            return f.add(DIAL, |ui, r| readout(ui, r, load, 15.0, 26.0));
+        }
+        return chip(f, glyph == g::CPU, load);
+    }
     if form != Meters::Number {
         f.add(16.0, |ui, r| sign(ui, glyph, r, 14.0, c.dim));
         f.step(4.0);
     }
     percent_ring(f, load, load_color(&c, load.unwrap_or_default()), c.track);
+}
+
+fn battery_number(b: &smooth_platform::power::Battery, policy: Percentage) -> bool {
+    match policy {
+        Percentage::Always => true,
+        Percentage::Low => b.percent <= Status::LOW && !b.plugged,
+        Percentage::Never => false,
+    }
+}
+
+/// AC power and active charging are distinct. A full, plugged-in battery still gets a bolt.
+fn battery_dial(f: &mut Flow, b: &smooth_platform::power::Battery, number: bool) {
+    let c = f.c;
+    let value = b.percent as f32 / 100.0;
+    f.add(DIAL, |ui, r| {
+        let fill = battery_color(b, &c, c.accent);
+        let empty = if b.percent <= 10 && !b.plugged { fill.alpha(0.30) } else { c.track };
+        ui.p.ring(r.cx(), r.cy(), (DIAL - 2.4) / 2.0, 2.4, value, fill, empty);
+        if b.plugged {
+            let bolt = if b.charging { c.good } else { c.accent };
+            let size = if number { 1.0 } else { 1.6 };
+            let at = r.center(9.0 * size, 11.0 * size).offset(0.0, if number { -7.0 } else { 0.0 });
+            let path = [(4.5, 0.0), (8.5, 0.0), (5.3, 4.3), (9.0, 4.3), (1.7, 11.0), (3.7, 6.0), (0.0, 6.0)];
+            ui.p.contours(&[path.map(|(x, y)| (x * size, y * size)).to_vec()], at, bolt);
+        }
+        if number {
+            if b.plugged {
+                readout(ui, r.offset(0.0, 4.5), Some(value), 13.5, 21.0);
+            } else {
+                readout(ui, r, Some(value), 15.0, 24.0);
+            }
+        }
+    });
 }
 /// The last `n` loads.
 pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize, width: f32) {
@@ -618,7 +722,7 @@ fn short(f: &mut Flow, form: Meters, glyph: char, v: f32, says: &str, like: &str
 fn filled(f: &mut Flow, form: Meters, rings: bool, glyph: char, used: u64, total: u64) {
     let (c, v) = (f.c, part(used, total));
     if rings {
-        meter_ring(f, form, glyph, Some(v));
+        meter_icon(f, form, glyph, Some(v));
     } else if form != Meters::Full {
         return short(f, form, glyph, v, &percent(v), &percent(1.0));
     } else {
@@ -637,7 +741,7 @@ fn filled(f: &mut Flow, form: Meters, rings: bool, glyph: char, used: u64, total
 /// How hard something works, now and lately. `None`: nobody knows.
 fn busy(f: &mut Flow, form: Meters, rings: bool, glyph: char, load: Option<f32>, lately: &std::collections::VecDeque<f32>) {
     if rings {
-        meter_ring(f, form, glyph, load);
+        meter_icon(f, form, glyph, load);
     } else {
         let (c, says) = (f.c, load.map_or("–".into(), percent));
         if form != Meters::Full {
@@ -744,18 +848,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
                             (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
                             (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
                             (Symbol::Battery, Some(b)) => {
-                                f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
-                                let low = b.percent <= Status::LOW && !b.plugged;
-                                let number = match st.cfg.status.battery_percent {
-                                    Percentage::Always => true,
-                                    Percentage::Low => low,
-                                    Percentage::Never => false,
-                                };
-                                if number {
-                                    f.step(3.0);
-                                    if st.cfg.bar.percent_rings {
-                                        percent_ring(f, Some(b.percent as f32 / 100.0), battery_color(b, &c, c.accent), c.track);
-                                    } else {
+                                let number = battery_number(b, st.cfg.status.battery_percent);
+                                if st.cfg.bar.percent_rings {
+                                    battery_dial(f, b, number);
+                                } else {
+                                    f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
+                                    if number {
+                                        f.step(3.0);
                                         f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
                                     }
                                 }
@@ -849,7 +948,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
         };
     // A ring is as far from the round end as from the edges.
     let (before, after) = match form {
+        _ if i == Island::Network && st.cfg.bar.percent_rings => (6.0, 6.0),
         Meters::Number if rings => (DIAL_EDGE, DIAL_EDGE),
+        Meters::Compact if rings && matches!(i, Island::Cpu | Island::Memory) => (7.0, 7.0),
+        Meters::Full if rings && matches!(i, Island::Cpu | Island::Memory) => (7.0, 12.0),
         Meters::Compact if rings => (10.0, DIAL_EDGE),
         Meters::Full if rings && i == Island::Disk => (12.0, DIAL_EDGE),
         _ if f.down => (8.0, 9.0),
@@ -878,7 +980,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
             let v = if d.total > 0 { 1.0 - part(d.free, d.total) } else { 0.0 };
             match st.cfg.bar.disk {
                 DiskShows::Free if form != Meters::Full => short(f, form, g::DISK, v, &bytes(d.free), ""),
-                DiskShows::Activity if rings => meter_ring(f, form, g::DISK, Some(d.busy)),
+                DiskShows::Activity if rings => meter_icon(f, form, g::DISK, Some(d.busy)),
                 DiskShows::Activity if form != Meters::Full => short(f, form, g::DISK, d.busy, &percent(d.busy), &percent(1.0)),
                 DiskShows::Free => {
                     gauge(f, v, g::DISK);
@@ -894,6 +996,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
                 }
             }
         }
+        Island::Network if st.cfg.bar.percent_rings => traffic(f, st, form),
         // The unit has a line of its own.
         Island::Network if f.down => {
             for (way, v) in [('↑', st.stats.up), ('↓', st.stats.down)] {
@@ -1945,7 +2048,7 @@ mod tests {
     }
 
     #[test]
-    fn percent_rings_are_stable_and_leave_other_units_alone() {
+    fn icon_readouts_are_stable_and_leave_temperature_and_free_space_alone() {
         use super::*;
         let sh = smooth_compose::Gfx::fonts().unwrap();
         let ctx = crate::ui::tests::screen(1080.0);
@@ -1964,7 +2067,7 @@ mod tests {
                 st.cfg.bar.meters = form;
                 st.cfg.bar.disk = DiskShows::Free;
                 st.cfg.bar.gpu = GpuShows::Temperature;
-                let units = |st: &State| [Island::Network, Island::Disk, Island::Gpu].map(|i| measure(st, i));
+                let units = |st: &State| [Island::Disk, Island::Gpu].map(|i| measure(st, i));
                 st.cfg.bar.percent_rings = false;
                 let before = units(&st);
                 st.cfg.bar.percent_rings = true;
@@ -1985,10 +2088,42 @@ mod tests {
                     assert_eq!(meters(&st), base);
                 }
                 st.cfg.bar.percent_rings = false;
-                assert_ne!(meters(&st)[0], base[0]);
+                let classic = meters(&st);
+                for i in [0, 1] {
+                    assert!(base[i].0 * base[i].1 < classic[i].0 * classic[i].1);
+                }
                 st.cfg.bar.percent_rings = true;
             }
         }
+    }
+
+    #[test]
+    fn compact_speeds_stay_in_place_and_keep_their_units_in_the_tooltip() {
+        use super::*;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.meters = Meters::Compact;
+        let width = |st: &State| size(st, &sh, ctx, Island::Network).0;
+        for bits in [false, true] {
+            st.cfg.bar.bits = bits;
+            st.cfg.bar.percent_rings = false;
+            let classic = width(&st);
+            st.cfg.bar.percent_rings = true;
+            let compact = width(&st);
+            assert!(compact < classic);
+            for up in [0.0, 32768.0, 93.1e6, 9.0e9] {
+                st.stats.up = up;
+                st.stats.down = 63.0 * 1024.0;
+                assert_eq!(width(&st), compact);
+                let tip = detail(&st, Island::Network, 0);
+                assert!(tip.contains(&format!("{} {}", tr("Upload"), speed(&st.cfg.bar, up))));
+                assert!(tip.contains(&format!("{} {}", tr("Download"), speed(&st.cfg.bar, st.stats.down))));
+            }
+        }
+        st.stats.cpu = 0.995;
+        assert_eq!(detail(&st, Island::Cpu, 0), percent(1.0));
+        assert_eq!([-0.2, 0.0, 0.1, 0.78, 0.995, 1.1].map(percent_value), [0, 0, 10, 78, 100, 100]);
     }
 
     #[test]
@@ -2023,18 +2158,20 @@ mod tests {
         }
         let battery = |st: &State| size(st, &sh, ctx, Island::Status).0;
         st.battery = Some(smooth_platform::power::Battery { percent: 77, plugged: false, charging: false, saver: false, minutes: None });
+        let width = battery(&st);
+        for (percent, plugged, charging, low) in [(77, false, false, false), (5, false, false, true), (5, true, true, false), (100, true, false, false)] {
+            let b = smooth_platform::power::Battery { percent, plugged, charging, saver: false, minutes: None };
+            st.battery = Some(b);
+            for (policy, shown) in [(Percentage::Never, false), (Percentage::Low, low), (Percentage::Always, true)] {
+                st.cfg.status.battery_percent = policy;
+                assert_eq!(battery_number(&b, policy), shown);
+                assert_eq!(battery(&st), width);
+            }
+        }
+        st.cfg.bar.percent_rings = false;
+        assert!(battery(&st) > width);
         st.cfg.status.battery_percent = Percentage::Never;
-        let hidden = battery(&st);
-        st.cfg.status.battery_percent = Percentage::Low;
-        assert_eq!(battery(&st), hidden);
-        st.battery.as_mut().unwrap().percent = 5;
-        let visible = battery(&st);
-        assert!(visible >= hidden + DIAL);
-        st.battery.as_mut().unwrap().plugged = true;
-        assert_eq!(battery(&st), hidden);
-        st.cfg.status.battery_percent = Percentage::Always;
-        st.battery.as_mut().unwrap().percent = 100;
-        assert_eq!(battery(&st), visible);
+        assert_eq!(battery(&st) + DIAL - 19.0, width);
     }
 
     #[test]

@@ -144,7 +144,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
-        "bar-rings" | "bar-rings-max" => {
+        "bar-rings" | "bar-rings-max" | "bar-rings-charging" | "bar-rings-low" => {
             use smooth_core::config::{Count, Detail, DiskShows, Meters, Percentage};
             let max = name == "bar-rings-max";
             st.cfg.bar.order.clear();
@@ -152,18 +152,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.right = vec![Island::Status];
             st.cfg.bar.meters = Meters::Compact;
             st.cfg.status.battery_percent = Percentage::Always;
-            st.battery.as_mut()?.percent = if max { 100 } else { 77 };
-            st.stats.cpu = if max { 1.0 } else { 0.48 };
+            let b = st.battery.as_mut()?;
+            b.charging = name == "bar-rings-charging";
+            b.plugged = b.charging || max;
+            b.percent = if max {
+                100
+            } else if name == "bar-rings-low" {
+                7
+            } else {
+                76
+            };
+            st.stats.cpu = if max { 1.0 } else { 0.10 };
             st.stats.mem_total = 100 << 30;
             st.stats.mem_used = if max { 0 } else { 78 << 30 };
-            st.stats.up = 8.0 * 1024.0;
-            st.stats.down = 83.0 * 1024.0;
+            st.stats.up = if max { 93.1e6 } else { 32.0 * 1024.0 };
+            st.stats.down = if max { 912.0 * 1024.0 * 1024.0 } else { 63.0 * 1024.0 };
             st.cfg.ai.detail = Detail::Numbers;
             st.cfg.ai.count = Count::Left;
             st.cfg.ai.both = max;
             st.accounts.truncate(1);
             let plan = st.accounts.first_mut()?;
-            plan.windows[0].used = if max { 100.0 } else { 29.0 };
+            plan.windows[0].used = if max { 100.0 } else { 31.0 };
             plan.windows[1].used = 0.0;
             st.cfg.ai.accounts = [(plan.id.clone(), Showing::Bar)].into_iter().collect();
             if max {

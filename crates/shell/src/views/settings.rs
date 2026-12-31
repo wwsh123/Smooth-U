@@ -1055,9 +1055,9 @@ fn islands(l: &mut List) {
         );
     }
     let (label, hint) = if smooth_core::i18n::chinese() {
-        ("环内显示百分比", "适用于性能指标、AI 额度和电池电量")
+        ("图标内显示数值", "性能、AI 额度和电量省略百分号。双行网速上方上传，下方下载。")
     } else {
-        ("Percentages inside rings", "Performance meters, AI limits and battery level")
+        ("Numbers inside icons", "Hide percent signs. Compact speeds show upload above download.")
     };
     l.toggle(label, hint, cfg.bar.percent_rings, |c| c.bar.percent_rings ^= true);
     l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
