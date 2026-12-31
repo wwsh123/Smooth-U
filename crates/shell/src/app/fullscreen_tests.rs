@@ -434,6 +434,78 @@ fn interaction_regression() -> Result<()> {
     assert_eq!(app.st.day, day);
     app.act(Act::Open(What::Home), app.keyboard());
     assert_eq!(app.st.day, day);
+    let actions = smooth_core::toast::actions(
+        r#"<toast><visual></visual><audio silent="true"/><actions><input type="text" id="text"/><action content="Reply" arguments="reply" hint-inputId="text"/><action content="Open" arguments="open"/><action content="Dismiss" activationType="system" arguments="dismiss"/></actions></toast>"#,
+    );
+    let n = notify::Note {
+        id: 9123,
+        app: "Test".into(),
+        aumid: "example".into(),
+        title: "Prompt".into(),
+        body: "Question".into(),
+        at: 0,
+        face: None,
+        click: None,
+        source: None,
+        tray: None,
+        asks: false,
+        actions,
+    };
+    app.st.notes.push(n.clone());
+    app.st.toast = Some(Toast { note: n, source: None, until: None, to: To::Sender });
+    app.act(Act::NoteOptions(9123), app.keyboard());
+    app.settle();
+    assert_eq!(app.panel(), Some(&What::Notification(9123)));
+    let slot = app.front().unwrap().1;
+    let screen = &app.screens[0];
+    let spots: Vec<_> = screen.surface(slot).unwrap().page.order().into_iter().filter_map(|place| screen.spot(slot, place).map(|(s, _)| s.act.clone())).collect();
+    assert_eq!(spots.iter().filter(|a| matches!(a, Act::NoteAction(9123, _))).count(), 3);
+    assert!(spots.iter().any(|a| matches!(a, Act::Field(Field::Reply(9123, 0)))));
+    app.act(Act::Field(Field::Reply(9123, 0)), app.keyboard());
+    app.typed('中');
+    assert_eq!(app.st.draft(Field::Reply(9123, 0)), "中");
+    // Simulate the sender removing its request. No Windows notifications are touched.
+    app.notes(notify::Event::All(vec![], Default::default()));
+    assert_eq!(app.panel(), None);
+    // Reproduce HSHELL_FLASH during *both* phases, including a queued
+    // minimize flash received before the second click. Only test HWNDs.
+    unsafe {
+        let make = || -> Result<wins::Win> {
+            let h = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("Desktop alert regression"), WS_OVERLAPPEDWINDOW, -30000, -30000, 140, 100, None, None, None, None)?;
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            Ok(wins::Win { hwnd: h.0 as isize, pid: wins::pid(h), title: String::new(), aumid: String::new(), exe: String::new(), monitor, minimized: false })
+        };
+        let windows = [make()?, make()?];
+        let other = make()?;
+        app.st.cfg.alerts.repeat_hop = true;
+        app.st.owner.insert(other.hwnd, "untouched".into());
+        app.st.tasks.push(smooth_core::tasks::Task { id: "untouched".into(), windows: vec![other.hwnd], pinned: false });
+        for minimized in [true, false] {
+            app.desktop.toggle(&windows);
+            for _ in 0..15 {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            for w in &windows {
+                assert_eq!(wins::minimized(w.hwnd), minimized);
+                app.shell(0x8006, w.hwnd);
+                assert!(!app.st.attention.contains(&w.hwnd));
+            }
+            app.shell(0x8006, other.hwnd);
+            assert!(app.st.attention.contains(&other.hwnd));
+            assert!(app.waiting(Tick::AlertHop));
+            app.st.acknowledge("untouched", None);
+            app.cancel(Tick::AlertHop);
+            app.alert_hop();
+            assert!(!app.waiting(Tick::AlertHop));
+        }
+        for w in windows.iter().chain([&other]) {
+            DestroyWindow(util::hwnd(w.hwnd))?;
+        }
+    }
     app.leave();
     Ok(())
 }

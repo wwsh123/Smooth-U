@@ -1073,3 +1073,5 @@ Light angle = Lichtwinkel
 Specular intensity = Glanzintensität
 Sheen spread = Glanzbreite
 Border opacity = Deckkraft des Randes
+Keep alert icons bouncing = Symbole bei Hinweisen weiter hüpfen lassen
+Until you click the app or activate its window = Bis du auf die App klickst oder ihr Fenster aktivierst

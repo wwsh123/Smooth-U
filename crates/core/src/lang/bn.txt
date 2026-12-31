@@ -1076,3 +1076,5 @@ Windows transparency is off. Using blurred wallpaper. = Windows transparency is 
 Works in = Works in
 You can switch them off there = You can switch them off there
 {} ms = {} ms
+Keep alert icons bouncing = সতর্কতার আইকন লাফাতে থাকবে
+Until you click the app or activate its window = অ্যাপে ক্লিক করা বা এর উইন্ডো সক্রিয় করা পর্যন্ত

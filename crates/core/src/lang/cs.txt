@@ -1073,3 +1073,5 @@ Light angle = Úhel světla
 Specular intensity = Intenzita odlesků
 Sheen spread = Rozsah lesku
 Border opacity = Krytí okraje
+Keep alert icons bouncing = Nechat ikony s upozorněním poskakovat
+Until you click the app or activate its window = Dokud nekliknete na aplikaci nebo neaktivujete její okno

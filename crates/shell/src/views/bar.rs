@@ -1051,11 +1051,15 @@ pub struct AppButton {
     pub menu: Act,
     key: String,
 }
+fn task_vm<'a>(st: &'a State, t: &smooth_core::tasks::Task) -> Option<&'a smooth_platform::wins::Win> {
+    let h = t.windows.iter().find(|h| **h == st.active).or(t.windows.first())?;
+    st.wins.iter().find(|w| w.hwnd == *h && smooth_platform::wins::play_vm(&w.exe))
+}
 pub fn button(st: &State, t: &smooth_core::tasks::Task) -> AppButton {
     let id = t.id.clone();
     match st.one(t) {
         Some(w) => AppButton { name: w.title.clone(), act: Act::One(id.clone(), w.hwnd), key: st.icon_of(&id, w.hwnd), menu: Act::Open(What::Menu(Menu::One(id, w.hwnd))) },
-        None => AppButton { name: st.app_name(&id), act: Act::App(id.clone()), key: id.clone(), menu: Act::Open(What::Menu(Menu::App(id))) },
+        None => AppButton { name: task_vm(st, t).map_or_else(|| st.app_name(&id), |w| w.title.clone()), act: Act::App(id.clone()), key: id.clone(), menu: Act::Open(What::Menu(Menu::App(id))) },
     }
 }
 
@@ -1129,7 +1133,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 _ => String::new(),
             };
             let icon = place(r, icon, edge);
-            let draw = match st.app_icon(&t.id) {
+            let draw = match task_vm(st, t).map_or_else(|| st.app_icon(&t.id), |w| st.game_icon(w, &t.id)) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
             };

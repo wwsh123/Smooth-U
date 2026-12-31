@@ -284,12 +284,17 @@ impl Lister {
 #[derive(Default)]
 pub struct Desktop {
     saved: Vec<(isize, u32)>,
+    // The shell may post FLASH for both halves of a desktop toggle.
     restoring: Vec<(isize, u32, Instant)>,
 }
 impl Desktop {
     pub fn restoring(&mut self, h: isize) -> bool {
-        self.restoring.retain(|(_, _, when)| when.elapsed() < Duration::from_millis(900));
-        self.restoring.iter().any(|&(w, p, _)| w == h && pid(hwnd(h)) == p)
+        self.restoring.retain(|(_, _, when)| when.elapsed() < Duration::from_secs(2));
+        if self.restoring.is_empty() {
+            return false;
+        }
+        let root = root_owner(h);
+        self.restoring.iter().any(|&(w, p, _)| (w == h || w == root) && pid(hwnd(w)) == p)
     }
     pub fn toggle(&mut self, windows: &[Win]) {
         // A fresh list excludes closed windows and other virtual desktops.
@@ -301,7 +306,12 @@ impl Desktop {
             if live(h, p) && unsafe { IsIconic(hwnd(h)).as_bool() } {
                 unsafe {
                     self.restoring.push((h, p, Instant::now()));
-                    if !ShowWindowAsync(hwnd(h), SW_RESTORE).as_bool() {
+                    // Restoring every background window with activation requests
+                    // foreground rights for each in turn. Keep the original z order.
+                    let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                    let zoomed = GetWindowPlacement(hwnd(h), &mut placement).is_ok() && placement.flags.contains(WPF_RESTORETOMAXIMIZED);
+                    let mode = if zoomed { SW_RESTORE } else { SW_SHOWNOACTIVATE };
+                    if !ShowWindowAsync(hwnd(h), mode).as_bool() {
                         let _ = PostMessageW(Some(hwnd(h)), WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0));
                     }
                 }
@@ -317,8 +327,11 @@ impl Desktop {
             }
         }
         // Frontmost last, to avoid raising each successive window as we go.
-        for &(h, _) in self.saved.iter().rev() {
-            minimize(h);
+        for &(h, p) in self.saved.iter().rev() {
+            self.restoring.push((h, p, Instant::now()));
+            if !unsafe { ShowWindowAsync(hwnd(h), SW_SHOWMINNOACTIVE).as_bool() } {
+                minimize(h);
+            }
         }
     }
 }
@@ -706,6 +719,90 @@ pub fn behind_desktop() -> Vec<isize> {
     std::iter::successors(desktop, below).skip(1).take(1000).map(id).collect()
 }
 
+// Read presentation metadata only; the host's relaunch command is not the game.
+pub fn vm_name(h: isize) -> Option<String> {
+    let props: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd(h)) }.ok()?;
+    let name = unsafe { props.GetValue(&PKEY_AppUserModel_RelaunchDisplayNameResource) }.ok()?.to_string();
+    (!name.trim().is_empty() && !name.starts_with('@')).then_some(name)
+}
+pub fn vm_icon(h: isize) -> Option<Pixels> {
+    let props: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(hwnd(h)) }.ok()?;
+    let resource = unsafe { props.GetValue(&PKEY_AppUserModel_RelaunchIconResource) }.ok()?.to_string();
+    let file = smooth_core::tasks::icon_file(&resource);
+    if file.as_bytes().get(1) != Some(&b':') || !std::path::Path::new(file).is_absolute() {
+        return None;
+    }
+    let index = resource.rsplit_once(',').and_then(|(_, v)| v.trim().parse().ok()).unwrap_or(0);
+    crate::apps::resource_icon(file, index)
+}
+pub fn play_vm(path: &str) -> bool {
+    path.rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("crosvm.exe"))
+}
+fn covers_display(r: RECT, q: RECT) -> bool {
+    r.left <= q.left + 2 && r.top <= q.top + 2 && r.right >= q.right - 2 && r.bottom >= q.bottom - 2
+}
+fn exact_screen(r: RECT, q: RECT) -> bool {
+    covers_display(r, q) && covers_display(q, r)
+}
+// Only resize a VM that was seen full-screen before minimization, on
+// the same physical display. A normal maximized window has its own frame.
+#[derive(Default)]
+pub struct PlayRestore {
+    full: HashMap<(isize, u32), (isize, bool, Option<Instant>)>,
+}
+impl PlayRestore {
+    pub fn observe(&mut self, windows: &[Win]) -> bool {
+        self.full.retain(|&(h, p), _| windows.iter().any(|w| w.hwnd == h && w.pid == p && play_vm(&w.exe)));
+        let mut pending = false;
+        for win in windows.iter().filter(|w| play_vm(&w.exe)) {
+            let key = (win.hwnd, win.pid);
+            let w = hwnd(win.hwnd);
+            if pid(w) != win.pid {
+                continue;
+            }
+            unsafe {
+                if IsIconic(w).as_bool() {
+                    if let Some(record) = self.full.get_mut(&key) {
+                        record.1 = true;
+                        record.2 = None;
+                    }
+                    continue;
+                }
+                let m = MonitorFromWindow(w, MONITOR_DEFAULTTONULL);
+                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let mut r = RECT::default();
+                if !GetMonitorInfoW(m, &mut i).as_bool() || GetWindowRect(w, &mut r).is_err() {
+                    continue;
+                }
+                let q = i.rcMonitor;
+                let monitor = m.0 as isize;
+                if let Some((_, minimized, since)) = self.full.get_mut(&key).filter(|v| v.0 == monitor) {
+                    if std::mem::take(minimized) {
+                        *since = Some(Instant::now());
+                    }
+                    if since.is_some_and(|t| t.elapsed() < Duration::from_millis(800)) {
+                        pending = true;
+                        if needs_refit(r, q) {
+                            let _ = SetWindowPos(w, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                            *since = None;
+                        }
+                        continue;
+                    }
+                }
+                if exact_screen(r, q) {
+                    self.full.insert(key, (monitor, false, None));
+                } else {
+                    self.full.remove(&key);
+                }
+            }
+        }
+        pending
+    }
+}
+fn needs_refit(r: RECT, q: RECT) -> bool {
+    covers_display(r, q) && !exact_screen(r, q) && (r.right - r.left) <= (q.right - q.left) * 2 && (r.bottom - r.top) <= (q.bottom - q.top) * 2
+}
+
 pub fn game_host(path: &str) -> bool {
     matches!(crate::util::file_stem(path).to_ascii_lowercase().as_str(), "crosvm" | "googleplaygames" | "googleplaygameservices" | "r5apex" | "r5apex_dx12")
 }
@@ -714,7 +811,7 @@ pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
         let w = hwnd(h);
         // The property is how a window says itself that it is not one in full screen.
-        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) || !GetPropW(w, w!("NonRudeHWND")).is_invalid() {
+        if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
             return None;
         }
         let mut pid = 0;
@@ -735,9 +832,15 @@ pub fn fullscreen(h: isize) -> Option<isize> {
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
         let q = i.rcMonitor;
-        let exact = [r.left - q.left, r.top - q.top, r.right - q.right, r.bottom - q.bottom].iter().all(|v| v.abs() <= 2);
-        let full = is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, q, || GetForegroundWindow() == w && game_running());
-        (full || exact && crate::util::process_path(pid).is_some_and(|p| game_host(&p))).then_some(m.0 as isize)
+        if !covers_display(r, q) {
+            return None;
+        }
+        let rude = GetPropW(w, w!("NonRudeHWND")).is_invalid();
+        if rude && is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, q, || GetForegroundWindow() == w && game_running()) {
+            return Some(m.0 as isize);
+        }
+        let path = crate::util::process_path(pid)?;
+        (play_vm(&path) || rude && exact_screen(r, q) && game_host(&path)).then_some(m.0 as isize)
     }
 }
 /// Is this a window for a moment, right over `ours`? A screenshot tool puts one over everything, and the taskbar would not show
@@ -1214,6 +1317,8 @@ mod tests {
             desktop.toggle(&list);
             pump();
             assert!(iconic(0) && iconic(1) && iconic(2));
+            assert!(desktop.restoring(list[0].hwnd));
+            assert!(!desktop.restoring(list[1].hwnd));
             DestroyWindow(hwnd(list[2].hwnd)).unwrap();
             desktop.toggle(&list[..2]);
             pump();
@@ -1221,7 +1326,7 @@ mod tests {
             assert!(desktop.saved.is_empty());
             assert!(desktop.restoring(list[0].hwnd));
             assert!(!desktop.restoring(list[1].hwnd));
-            desktop.restoring[0].2 -= Duration::from_secs(1);
+            desktop.restoring[0].2 -= Duration::from_secs(3);
             assert!(!desktop.restoring(list[0].hwnd));
             for w in &list[..2] {
                 DestroyWindow(hwnd(w.hwnd)).unwrap();
@@ -1293,6 +1398,16 @@ mod tests {
         for p in all {
             assert!(listed_game(&p.to_lowercase()), "{p}");
         }
+    }
+    #[test]
+    fn play_restore_only_refits_oversized_fullscreen() {
+        let q = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        assert!(!needs_refit(q, q));
+        assert!(needs_refit(RECT { left: -1928, right: 8, top: -8, bottom: 1088 }, q));
+        assert!(!needs_refit(RECT { bottom: 1040, ..q }, q));
+        assert!(!needs_refit(RECT { right: 2560, ..q }, q));
+        assert!(play_vm(r"C:\Play Games\CrosVM.EXE"));
+        assert!(!play_vm("crosvm.exe.bak"));
     }
     #[test]
     fn game_exceptions_are_scoped_to_the_executable() {

@@ -1078,3 +1078,5 @@ Light angle = Góc sáng
 Specular intensity = Cường độ phản chiếu
 Sheen spread = Độ lan sáng
 Border opacity = Độ đục viền
+Keep alert icons bouncing = Biểu tượng thông báo liên tục nảy
+Until you click the app or activate its window = Cho đến khi bạn nhấp vào ứng dụng hoặc kích hoạt cửa sổ

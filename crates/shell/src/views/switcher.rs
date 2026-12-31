@@ -73,7 +73,13 @@ pub fn draw(ui: &mut Ui) {
         // Where pointing does not choose, it still has to show what a click would hit.
         s.glow = st.cfg.switcher.by_click.then_some(16.0);
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
-        ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
+        let app_icon = st.game_icon(win, &id);
+        let place = t.cut_left(18.0).center(17.0, 17.0);
+        if let Some(i) = &app_icon {
+            ui.p.image(i, place, 0., 1.);
+        } else {
+            ui.picture(&IconRef::App(id.clone()), place);
+        }
         t.cut_left(7.0);
         if st.pointed == Some(*hwnd) {
             close = Some((t.cut_right(24.0).center(24.0, 24.0), format!("{} {}", tr("Close"), win.title), *hwnd));
@@ -85,7 +91,11 @@ pub fn draw(ui: &mut Ui) {
         ui.plate(shot, 11.0, c.card);
         if win.minimized {
             // The window manager keeps the last picture of it, which covers this. One that was never open has none.
-            ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
+            if let Some(i) = &app_icon {
+                ui.p.image(i, shot.center(48., 48.), 0., 1.);
+            } else {
+                ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
+            }
         }
         ui.out.thumbs.push((*hwnd, shot));
     }

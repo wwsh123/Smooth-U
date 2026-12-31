@@ -1074,3 +1074,5 @@ Light angle = Угол света
 Specular intensity = Яркость бликов
 Sheen spread = Ширина блика
 Border opacity = Непрозрачность края
+Keep alert icons bouncing = Значки с уведомлениями продолжают подпрыгивать
+Until you click the app or activate its window = До щелчка по приложению или активации его окна

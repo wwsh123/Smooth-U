@@ -1079,3 +1079,5 @@ Windows transparency is off. Using blurred wallpaper. = Windows transparency is 
 Works in = Works in
 You can switch them off there = You can switch them off there
 {} ms = {} ms
+Keep alert icons bouncing = Ikone z opozorili naj poskakujejo
+Until you click the app or activate its window = Dokler ne kliknete aplikacije ali aktivirate njenega okna

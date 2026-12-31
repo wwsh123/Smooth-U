@@ -18,6 +18,7 @@ const MOST: f32 = 68.0;
 /// What it says, and where a click on it leads.
 pub fn whole(t: &Toast) -> (String, Act) {
     let act = match &t.to {
+        To::Sender if !t.note.actions.is_empty() => Act::NoteOptions(t.note.id),
         To::Sender | To::Flash | To::Timer(_) | To::Event(_) => Act::NoteOpen(t.note.id),
         To::Thread(id) => Act::Agent(id.clone()),
         To::File(p) if smooth_core::downloads::starts_something(p) => Act::Reveal(p.clone()),
@@ -87,4 +88,37 @@ pub fn draw(ui: &mut Ui) {
     if let To::File(p) = &t.to {
         ui.icon_button(rect(a.w - 68.0, 8.0, 28.0, 28.0), g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()));
     }
+}
+
+type Note = smooth_platform::notify::Note;
+pub(super) fn action_rows(ui: &mut Ui, n: &Note, a: &mut Rect) {
+    for (i, button) in n.actions.iter().enumerate() {
+        let mut line = a.cut_top(36.).inset(8., 2.);
+        let width = (ui.p.measure(&button.label, 13., 600) + 26.).clamp(72., line.w.min(155.));
+        let b = if let Some((_, placeholder)) = &button.input {
+            let b = line.cut_right(width);
+            line.cut_right(8.);
+            ui.field(line, Field::Reply(n.id, i), placeholder, None, 13.);
+            b
+        } else {
+            line
+        };
+        ui.button(b, None, &button.label, Kind::Normal, Act::NoteAction(n.id, i));
+    }
+}
+pub fn action_size(st: &State, sh: &Shared, id: u32) -> (f32, f32) {
+    let Some(n) = st.note(id) else { return (W, 80.) };
+    let body = if n.body.is_empty() { 0. } else { sh.measure(&n.body, 12.5, 400, Some(WORDS)).1.ceil().min(136.) + 2. };
+    (W, TOP + body + 20. + 36. * n.actions.len() as f32)
+}
+pub fn action_card(ui: &mut Ui, id: u32) {
+    let (st, c, a) = (ui.st, ui.c, ui.p.area());
+    let Some(n) = st.note(id) else { return };
+    ui.sender(n, rect(16., 16., 34., 34.));
+    ui.text(&n.app, rect(X, 12., WORDS - 36., 17.), 11.5, 400, c.faint);
+    ui.headline(if n.title.is_empty() { &n.app } else { &n.title }, n.source.as_deref(), rect(X, 30., WORDS, 20.), 13.5);
+    ui.icon_button(rect(a.w - 40., 8., 30., 30.), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(id));
+    let h = 36. * n.actions.len() as f32;
+    ui.p.text(&n.body, rect(X, TOP, WORDS, (a.h - h - TOP - 20.).max(0.)), TextStyle { size: 12.5, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+    action_rows(ui, n, &mut rect(6., a.h - h - 12., a.w - 12., h));
 }

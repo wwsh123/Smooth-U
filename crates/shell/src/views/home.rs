@@ -603,19 +603,7 @@ pub fn body(ui: &mut Ui) {
                 if let Some(p) = st.suggestions.note(n.id) {
                     suggestions::row(ui, a.cut_top(36.).inset(5., 0.), p, true);
                 }
-                for (i, button) in n.actions.iter().enumerate() {
-                    let mut line = a.cut_top(36.).inset(8., 2.);
-                    let width = (ui.p.measure(&button.label, 13., 600) + 26.).clamp(72., line.w.min(155.));
-                    let b = if let Some((_, placeholder)) = &button.input {
-                        let b = line.cut_right(width);
-                        line.cut_right(8.);
-                        ui.field(line, Field::Reply(n.id, i), placeholder, None, 13.);
-                        b
-                    } else {
-                        line
-                    };
-                    ui.button(b, None, &button.label, Kind::Normal, Act::NoteAction(n.id, i));
-                }
+                super::note::action_rows(ui, n, &mut a);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
                 ui.spot(hit, &pair(n.whole_sender(), format!("{}. {}", n.title, n.body)), 12.0, Act::NoteOpen(n.id)).alt = super::note::about(st, n, false).unwrap_or(Act::None);
                 r.cut_left(8.0);

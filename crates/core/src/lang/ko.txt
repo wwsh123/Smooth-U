@@ -1075,3 +1075,5 @@ Light angle = 빛의 각도
 Specular intensity = 반사광 강도
 Sheen spread = 광택 범위
 Border opacity = 테두리 불투명도
+Keep alert icons bouncing = 알림이 있는 아이콘 계속 튀어 오르기
+Until you click the app or activate its window = 앱을 클릭하거나 창을 활성화할 때까지

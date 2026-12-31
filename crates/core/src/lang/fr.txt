@@ -1079,3 +1079,5 @@ Light angle = Angle de lumière
 Specular intensity = Intensité des reflets
 Sheen spread = Étendue du reflet
 Border opacity = Opacité du bord
+Keep alert icons bouncing = Faire rebondir les icônes en cas d’alerte
+Until you click the app or activate its window = Jusqu’au clic sur l’application ou à l’activation de sa fenêtre

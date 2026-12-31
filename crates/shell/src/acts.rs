@@ -100,6 +100,22 @@ impl App {
         }
     }
     pub fn act(&mut self, a: Act, at: At) {
+        if self.st.cfg.alerts.repeat_hop && at.slot == Slot::Bar(Island::Apps) {
+            match &a {
+                Act::App(id) => {
+                    if self.st.tasks.iter().any(|t| t.id == *id && !t.windows.is_empty()) {
+                        self.st.blinking.remove(id);
+                    }
+                    self.st.acknowledge(id, None)
+                }
+                Act::One(id, w) => {
+                    self.st.blinking.remove(id);
+                    self.st.acknowledge(id, Some(*w))
+                }
+                _ => {}
+            }
+            self.dirty |= topic::APPS;
+        }
         // A menu is gone once something was chosen from it.
         let chosen = at.slot == Slot::Menu;
         if chosen {
@@ -455,9 +471,11 @@ impl App {
                 }
             }
             Act::NoteOptions(id) => {
-                self.st.tab = Tab::Notes;
+                if !self.st.notes.iter().any(|n| n.id == id && !n.actions.is_empty()) {
+                    return;
+                }
                 self.st.finish_toast(id);
-                self.open(What::Home, Some(at.monitor), None);
+                self.open(What::Notification(id), Some(at.monitor), None);
                 self.dirty |= topic::VIEW | topic::NOTES;
             }
             Act::NoteAction(id, i) => self.send_action(id, i),
@@ -853,7 +871,7 @@ impl App {
                 }
             }
             let own = self.st.cfg.bar.by_tray.iter().any(|x| x == id);
-            let icon = self.st.blinking.get(id).cloned().or_else(|| own.then(|| self.icon_behind(id)).flatten());
+            let icon = self.st.blinking.remove(id).or_else(|| own.then(|| self.icon_behind(id)).flatten());
             return match icon {
                 Some(i) if self.windows_behind(id).is_empty() => self.call_back(id, &i),
                 _ => self.launch(id.to_string(), false),
@@ -949,12 +967,15 @@ impl App {
         self.close(false);
         self.starts(&id);
         let profile = self.st.profile(&id).cloned();
+        let app = self.st.app(&id).cloned();
+        let link = self.link.clone();
+        let name = self.st.app_name(&id);
         util::thread("launch", move || {
             if let Some(p) = profile {
                 let (program, args) = p.start();
                 util::run(&program, &args, admin);
-            } else {
-                apps::launch(&id, admin);
+            } else if !apps::launch_app(&id, app.as_ref(), admin) {
+                link.send(crate::jobs::Msg::NotOpened(name));
             }
         });
     }
@@ -1057,6 +1078,9 @@ impl App {
         });
     }
     pub fn dismiss(&mut self, id: u32) {
+        if self.panel() == Some(&What::Notification(id)) {
+            self.close(true);
+        }
         if matches!(self.st.field,Some(Field::Reply(n,_)) if n==id) {
             self.set_field(None);
         }

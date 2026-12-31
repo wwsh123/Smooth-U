@@ -46,6 +46,7 @@ pub enum What {
     Shot,
     /// A new version, and what is new in it.
     Update,
+    Notification(u32),
     Switcher,
     Quick(Quick),
     Widget(Island),
@@ -685,6 +686,7 @@ pub struct State {
     pub profiles: HashMap<String, Profile>,
     pub active: isize,
     pub attention: HashSet<isize>,
+    pub pending_blinks: HashSet<String>,
     /// Apps whose icon in the notification area blinks, with that icon.
     pub blinking: HashMap<String, os::tray::Icon>,
     /// Apps that were closed, the last one first.
@@ -927,6 +929,7 @@ impl State {
             profiles: Default::default(),
             active: 0,
             attention: Default::default(),
+            pending_blinks: Default::default(),
             blinking: Default::default(),
             closed: vec![],
             opened: vec![],
@@ -1191,8 +1194,27 @@ impl State {
         }
     }
     /// The picture for an app: the one chosen for it, or its own as long as that one is not there.
+    pub fn vm_key(w: &os::wins::Win) -> String {
+        format!("play-vm:{}:{}:{}", w.pid, w.hwnd, w.title)
+    }
+    pub fn game_icon(&self, w: &os::wins::Win, id: &str) -> Option<Rc<Bitmap>> {
+        if !os::wins::play_vm(&w.exe) {
+            return self.app_icon(id);
+        }
+        let title = w.title.split(" - Google Play").next().unwrap_or_default().trim();
+        let shortcut = self.apps.iter().find(|a| {
+            a.id != id
+                && !a.name.is_empty()
+                && a.name.eq_ignore_ascii_case(title)
+                && (a.id == w.aumid || a.target.to_ascii_lowercase().contains("googleplaygames") || a.id.to_ascii_lowercase().ends_with(".url"))
+        });
+        self.cfg.bar.icons.get(id).and_then(|p| self.icon(p)).or_else(|| shortcut.and_then(|a| self.icon(&a.id))).or_else(|| self.icon(&Self::vm_key(w))).or_else(|| self.app_icon(id))
+    }
     pub fn app_icon(&self, id: &str) -> Option<Rc<Bitmap>> {
-        self.cfg.bar.icons.get(id).and_then(|p| self.icon(p)).or_else(|| self.icon(id))
+        self.cfg.bar.icons.get(id).and_then(|p| self.icon(p)).or_else(|| self.icon(id)).or_else(|| {
+            let target = os::apps::local_target(self.app(id)?)?;
+            (id != target).then(|| self.icon(target)).flatten()
+        })
     }
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
@@ -1553,13 +1575,32 @@ impl State {
     pub fn progress(&self, t: &Task) -> Option<os::tray::Progress> {
         t.windows.iter().filter_map(|w| self.progress.get(w)).filter(|_| self.cfg.bar.badges).min_by_key(|p| p.percent).copied()
     }
+    pub fn alert_icons(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for t in self.tasks.iter().filter(|t| self.message_alert(t)) {
+            if self.cfg.bar.several == Several::Apart && !t.windows.is_empty() {
+                let all = self.pending_blinks.contains(&t.id) || self.blinking.contains_key(&t.id);
+                keys.extend(t.windows.iter().filter(|h| all || self.attention.contains(h)).map(|h| self.icon_of(&t.id, *h)));
+            } else {
+                keys.push(t.id.clone());
+            }
+        }
+        keys
+    }
+    pub fn message_alert(&self, t: &Task) -> bool {
+        self.blinking.contains_key(&t.id) || self.pending_blinks.contains(&t.id) || t.windows.iter().any(|w| self.attention.contains(w))
+    }
+    pub fn acknowledge(&mut self, id: &str, only: Option<isize>) {
+        self.pending_blinks.remove(id);
+        self.attention.retain(|h| only.is_some_and(|w| w != *h) || self.owner.get(h).is_none_or(|a| a != id));
+    }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
         let here = |a: &Agent| match a.within[..] {
             [] => !t.windows.is_empty() && self.app_by(a.by).is_some_and(|p| p.id == t.id),
             _ => self.window(a).is_some_and(|w| t.windows.contains(&w.hwnd)),
         };
-        self.blinking.contains_key(&t.id) || t.windows.iter().any(|w| self.attention.contains(w)) || self.agents.iter().flatten().any(|a| a.phase.waits() && here(a))
+        self.message_alert(t) || self.agents.iter().flatten().any(|a| a.phase.waits() && here(a))
     }
     /// Does any of those on the bar there, or one that only has an icon in the notification area?
     pub fn alerts(&self, monitor: isize) -> bool {
@@ -1987,6 +2028,25 @@ pub mod tests {
         assert!(st.pill_away(0));
         st.volume_until = Some(Instant::now() + Duration::from_secs(60));
         assert!(!st.pill_away(0));
+    }
+    #[test]
+    fn alert_icons_follow_the_actual_flashing_window() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        assert!(!st.cfg.alerts.repeat_hop);
+        st.tasks.push(Task { id: "chat".into(), windows: vec![10, 11], pinned: false });
+        st.owner.insert(11, "chat".into());
+        st.attention.insert(11);
+        st.cfg.bar.several = Several::Apart;
+        assert_eq!(st.alert_icons(), ["chat#11"]);
+        st.acknowledge("chat", Some(10));
+        assert_eq!(st.alert_icons(), ["chat#11"]);
+        st.acknowledge("chat", Some(11));
+        assert!(st.alert_icons().is_empty());
+        st.cfg.bar.several = Several::Show;
+        st.pending_blinks.insert("chat".into());
+        assert_eq!(st.alert_icons(), ["chat"]);
+        st.acknowledge("chat", None);
+        assert!(st.alert_icons().is_empty());
     }
     #[test]
     fn previews_can_be_kept_for_apps_with_several_windows() {

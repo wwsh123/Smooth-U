@@ -1072,3 +1072,5 @@ Light angle = Kąt światła
 Specular intensity = Siła odbicia
 Sheen spread = Zasięg połysku
 Border opacity = Krycie obramowania
+Keep alert icons bouncing = Podskakujące ikony z powiadomieniami
+Until you click the app or activate its window = Do kliknięcia aplikacji lub aktywowania jej okna

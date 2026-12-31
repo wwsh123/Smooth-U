@@ -1074,3 +1074,5 @@ Light angle = Fényszög
 Specular intensity = Csúcsfény erőssége
 Sheen spread = Fény szélessége
 Border opacity = Szegély fedettsége
+Keep alert icons bouncing = Az értesítést jelző ikonok ugráljanak
+Until you click the app or activate its window = Amíg az alkalmazásra nem kattintasz vagy aktiválod az ablakát

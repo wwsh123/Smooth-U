@@ -230,33 +230,51 @@ pub fn actions(xml: &str) -> Vec<Action> {
         return vec![];
     }
     let Some((_, tail)) = xml.split_once("</visual>") else { return vec![] };
-    let Some(mut rest) = tail
-        .trim_start()
-        .strip_prefix("<actions")
-        .filter(|s| s.starts_with('>') || s.starts_with(char::is_whitespace))
-        .and_then(|s| s.get(end_of_tag(s)? + 1..)?.split_once("</actions>").map(|p| p.0))
-    else {
-        return vec![];
+    // Walk siblings, never matching an action hidden in a comment or a nested input.
+    fn element<'a>(s: &mut &'a str) -> Option<(&'a str, &'a str)> {
+        loop {
+            *s = s.trim_start();
+            if let Some(c) = s.strip_prefix("<!--") {
+                *s = c.split_once("-->")?.1;
+                continue;
+            }
+            let raw = s.strip_prefix('<')?;
+            let end = end_of_tag(raw)?;
+            let tag = raw[..end].trim_end();
+            let name = tag.split(|c: char| c.is_whitespace() || c == '/').next().filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric()))?;
+            *s = &raw[end + 1..];
+            if let Some(empty) = tag.strip_suffix('/') {
+                return Some((empty, ""));
+            }
+            let (inner, tail) = s.split_once(&format!("</{name}>"))?;
+            *s = tail;
+            return Some((tag, inner));
+        }
+    }
+    let mut tail = tail;
+    let mut rest = loop {
+        let Some((tag, inner)) = element(&mut tail) else { return vec![] };
+        match tag.split_whitespace().next() {
+            Some("audio") if inner.trim().is_empty() => continue,
+            Some("actions") => break inner,
+            _ => return vec![],
+        }
     };
     let mut inputs = vec![];
     let mut buttons = vec![];
-    while !rest.trim().is_empty() {
-        rest = rest.trim_start();
-        let Some(end) = end_of_tag(rest) else { return vec![] };
-        let tag = &rest[..end];
-        rest = &rest[end + 1..];
-        if tag.strip_prefix("<input").is_some_and(|s| s.starts_with(char::is_whitespace)) {
-            if attr(tag, "type").as_deref() != Some("text") {
-                return vec![];
+    while let Some((tag, inner)) = element(&mut rest) {
+        match tag.split_whitespace().next() {
+            Some("input") if attr(tag, "type").as_deref() == Some("text") && inner.trim().is_empty() => {
+                if let Some(id) = attr(tag, "id").filter(|v| !v.is_empty() && v.len() <= 128) {
+                    inputs.push((id, attr(tag, "placeHolderContent").unwrap_or_default()));
+                }
             }
-            if let Some(id) = attr(tag, "id").filter(|v| !v.is_empty() && v.len() <= 128) {
-                inputs.push((id, attr(tag, "placeHolderContent").unwrap_or_default()));
-            }
-        } else if tag.strip_prefix("<action").is_some_and(|s| s.starts_with(char::is_whitespace)) && buttons.len() < 5 {
-            buttons.push(tag);
-        } else if !matches!(tag, "</action" | "</input") {
-            return vec![];
+            Some("action") if buttons.len() < 5 && inner.trim().is_empty() => buttons.push(tag),
+            _ => {}
         }
+    }
+    if !rest.trim().is_empty() {
+        return vec![];
     }
     buttons
         .into_iter()
@@ -279,6 +297,12 @@ pub fn actions(xml: &str) -> Vec<Action> {
 fn toast_actions_only_send_explicit_replies() {
     let xml = r#"<toast><visual></visual><actions><input type="text" id="reply"/><action content="发送" arguments="dsh-notify://answer?x=1&amp;y=2#q" activationType="protocol" hint-inputId="reply"/><action content="no" arguments="file:///bad" activationType="protocol"/><action content="dismiss" activationType="system" arguments="dismiss"/></actions></toast>"#;
     let a = actions(xml);
+    for audio in [r#"<audio silent="true"/>"#, "<audio src='x>y'></audio><!-- skip -->"] {
+        let more = format!(
+            r#"{audio}<actions><input type="selectionSet" id="pick"><selection id="a"/><action content="nested" arguments="no"/></input><action content="unknown" arguments="a" hint-inputId="pick"/>"#
+        );
+        assert_eq!(actions(&xml.replace("<actions>", &more)), a);
+    }
     assert_eq!(a.len(), 2);
     assert_eq!(a[0].address("a&中").unwrap(), "dsh-notify://answer?x=1&y=2&reply=a%26%E4%B8%AD#q");
     assert!(a[1].target.is_none());

@@ -239,6 +239,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Home
         }
+        "notification-card" => {
+            let n = &mut st.notes[0];
+            n.app = "Smooth U".into();
+            n.title = "收到一个问题".into();
+            n.body = "可直接选择下方的操作，或输入回复。".into();
+            n.actions = smooth_core::toast::actions(
+                r#"<toast><visual></visual><audio silent="true"/><actions><input type="text" id="reply" placeHolderContent="输入回复"/><action content="发送" arguments="reply" hint-inputId="reply"/><action content="稍后处理" arguments="later"/><action content="关闭" activationType="system" arguments="dismiss"/></actions></toast>"#,
+            );
+            What::Notification(n.id)
+        }
         "notes-actions" => {
             st.tab = Tab::Notes;
             st.notes[0].actions = smooth_core::toast::actions(

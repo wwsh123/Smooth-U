@@ -1076,3 +1076,5 @@ Light angle = 光の角度
 Specular intensity = ハイライトの強さ
 Sheen spread = 光沢の広がり
 Border opacity = 枠の不透明度
+Keep alert icons bouncing = 通知のあるアイコンを弾ませ続ける
+Until you click the app or activate its window = アプリをクリックするかウィンドウをアクティブにするまで

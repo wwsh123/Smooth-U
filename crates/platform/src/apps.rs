@@ -27,6 +27,9 @@ pub struct App {
     pub name: String,
     /// The program behind the shortcut, if there is one.
     pub target: String,
+    /// Keep the arguments from the enumerated item even when its virtual
+    /// AppsFolder name cannot be parsed again (portable Start shortcuts).
+    pub launch_args: String,
     /// That program starts other apps too, and only the arguments of the shortcut say which.
     pub shared: bool,
     /// The folder of a package or a game.
@@ -168,7 +171,9 @@ pub fn installed() -> Vec<App> {
                     a.place = get(&PACKAGE_PLACE);
                     a.remove = removable(get(&PACKAGE_NAME));
                 }
-                out.push((a, !get(&PKEY_Link_Arguments).is_empty()));
+                a.launch_args = get(&PKEY_Link_Arguments);
+                let has_args = !a.launch_args.is_empty();
+                out.push((a, has_args));
             }
             Ok(out)
         }
@@ -315,7 +320,7 @@ pub fn steam() -> Vec<App> {
 
 fn item(id: &str) -> Result<IShellItem> {
     unsafe {
-        let direct = id.contains(":\\") || id.starts_with("\\\\") || id.starts_with("::");
+        let direct = Path::new(id).is_absolute() || id.starts_with("::");
         let p = if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") };
         let listed = SHCreateItemFromParsingName(&HSTRING::from(p), None);
         listed.or_else(|e| if id == EXPLORER { SHCreateItemFromParsingName(&HSTRING::from(crate::util::explorer()), None) } else { Err(e) })
@@ -430,6 +435,9 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
         let _ = DestroyIcon(h);
         p
     }
+}
+pub(crate) fn resource_icon(path: &str, index: i32) -> Option<Pixels> {
+    in_file(&HSTRING::from(path), index, 64).map(image::trim)
 }
 fn in_file(path: impl Param<PCWSTR>, index: i32, px: i32) -> Option<Pixels> {
     unsafe {
@@ -559,16 +567,48 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
     }
 }
 
+/// The target Windows already provided while enumerating the Start menu.
+/// No commands inferred from the displayed name or from notification text.
+pub fn local_target(app: &App) -> Option<&str> {
+    let p = Path::new(&app.target);
+    (p.is_absolute()
+        && app.target.as_bytes().get(1) == Some(&b':')
+        && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("lnk"))
+        && !app.id.starts_with("steam:")
+        && (!app.id.contains('!') || Path::new(&app.id).is_absolute()))
+    .then_some(app.target.as_str())
+}
+pub fn launch_app(id: &str, app: Option<&App>, admin: bool) -> bool {
+    if let Some(a) = app.filter(|a| a.id == id) {
+        if let Some(target) = local_target(a).filter(|t| *t != id && Path::new(t).is_file()) {
+            // Keep an actual shortcut intact: its working directory, icon,
+            // arguments and elevation settings can differ from its target.
+            if !Path::new(id).is_file() && (admin || item(id).is_err()) {
+                return crate::util::run(target, &a.launch_args, admin);
+            }
+            if launch(id, admin) {
+                return true;
+            }
+            // Never prompt twice if the user cancelled the elevation request.
+            return !admin && crate::util::run(target, &a.launch_args, false);
+        }
+    }
+    launch(id, admin)
+}
+
 pub fn launch(id: &str, admin: bool) -> bool {
     if id.starts_with("steam:") {
         return crate::util::open(id);
     }
-    let direct = id.contains(":\\");
-    if admin && !direct {
+    let direct = Path::new(id).is_absolute();
+    if admin && (!direct || Path::new(id).extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))) {
         // Only a real program can be started as administrator.
         let (target, args) = behind(id);
         if !target.is_empty() {
             return crate::util::run(&target, &args, true);
+        }
+        if direct {
+            return crate::util::run(id, "", true);
         }
         return crate::util::run(&format!("shell:AppsFolder\\{id}"), "", true);
     }
@@ -997,6 +1037,45 @@ mod tests {
         assert!(with_explorer(vec![]).is_empty());
         let listed = App { id: EXPLORER.to_lowercase(), ..Default::default() };
         assert_eq!(with_explorer(vec![listed.clone()]), [listed]);
+    }
+    #[test]
+    #[ignore = "Launch a compiled test fixture from a temporary directory"]
+    fn portable_launch_roundtrip() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let exe = PathBuf::from(std::env::var_os("SMOOTH_PORTABLE_FIXTURE").unwrap());
+        let dir = exe.parent().unwrap();
+        let marker = dir.join("fixture.ok");
+        assert!(!marker.exists());
+        let link = dir.join("测试 快捷方式.lnk");
+        write_link(&link, &exe.to_string_lossy(), r#""带空格 参数""#, "").unwrap();
+        let (target, launch_args) = behind(&link.to_string_lossy());
+        let app = App { id: "Portable.Absent.App.072".into(), target, launch_args, ..Default::default() };
+        assert!(launch_app(&app.id, Some(&app), false));
+        for _ in 0..80 {
+            if marker.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "带空格 参数");
+    }
+    #[test]
+    fn portable_start_item_keeps_real_target_and_arguments() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let exe = std::env::current_exe().unwrap();
+        let dir = std::env::temp_dir().join(format!("Smooth U 便携 {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("便携 快捷方式.lnk");
+        write_link(&link, &exe.to_string_lossy(), "--test-threads=1", "").unwrap();
+        let (target, args) = behind(&link.to_string_lossy());
+        assert_eq!(args, "--test-threads=1");
+        let mut app = App { id: "Portable.Unknown.App".into(), target, launch_args: args, ..Default::default() };
+        assert_eq!(local_target(&app), exe.to_str());
+        assert!(icon(&link.to_string_lossy(), 48, false).is_some());
+        app.id = "Package!App".into();
+        assert_eq!(local_target(&app), None);
+        std::fs::remove_file(link).unwrap();
+        let _ = std::fs::remove_dir(dir);
     }
     #[test]
     fn programs_with_and_without_an_icon() {

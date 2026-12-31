@@ -632,6 +632,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.card",
             "alerts.only_ours",
             "alerts.flashing",
+            "alerts.repeat_hop",
             "alerts.screen",
             "alerts.codes",
             "alerts.over_full",
@@ -1385,6 +1386,7 @@ fn alerts(l: &mut List) {
         let k = id.clone();
         l.button(&st.app_name(id), tr("Ignore when it flashes"), tr("Remove"), Act::Set(Rc::new(move |c| c.alerts.no_flash.retain(|x| *x != k))));
     }
+    l.toggle(tr("Keep alert icons bouncing"), tr("Until you click the app or activate its window"), cfg.alerts.repeat_hop, |c| c.alerts.repeat_hop ^= true);
     if st.notes_denied {
         l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
     }

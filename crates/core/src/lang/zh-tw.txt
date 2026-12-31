@@ -1076,3 +1076,5 @@ Light angle = 光照角度
 Specular intensity = 高光強度
 Sheen spread = 光澤範圍
 Border opacity = 邊緣不透明度
+Keep alert icons bouncing = 提醒時持續跳動應用程式圖示
+Until you click the app or activate its window = 直到點擊圖示或切換至對應視窗

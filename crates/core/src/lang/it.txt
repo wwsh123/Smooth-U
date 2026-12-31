@@ -1072,3 +1072,5 @@ Light angle = Angolo di luce
 Specular intensity = Intensità riflesso
 Sheen spread = Ampiezza riflesso
 Border opacity = Opacità bordo
+Keep alert icons bouncing = Fai rimbalzare le icone con avvisi
+Until you click the app or activate its window = Finché non fai clic sull’app o attivi la sua finestra

@@ -1077,3 +1077,5 @@ Light angle = Işık açısı
 Specular intensity = Yansıma gücü
 Sheen spread = Parlaklık alanı
 Border opacity = Kenar opaklığı
+Keep alert icons bouncing = Uyarı simgeleri zıplamaya devam etsin
+Until you click the app or activate its window = Uygulamaya tıklayana veya penceresini etkinleştirene kadar

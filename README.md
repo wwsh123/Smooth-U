@@ -21,6 +21,12 @@ Smooth U 由 [Walifun](https://github.com/Walifun) 在 [fursonek/smooth](https:/
 - 更多的外观调节功能。
 - 加入「平滑移动」功能。
 
+## 0.7.2 更新
+
+带操作的通知可在胶囊原地展开，支持直接回复。可在「设置 → 通知 → 其他应用」开启「提醒时持续跳动应用图标」，默认关闭。修复显示桌面后误闪烁、便携应用启动和 Google Play 游戏全屏还原问题。
+
+[下载 0.7.2](https://github.com/Walifun/Smooth-U/releases/tag/v0.7.2) · [完整更新日志](CHANGELOG.md#072)
+
 ## 0.7.1 更新
 
 胶囊支持通知操作按钮，通知面板支持文本回复。修复通知延迟、精简状态栏秒钟停走、显示桌面位置和窗口还原时误闪烁等问题，改进微信、SPlayer Next 与全屏游戏兼容性。
