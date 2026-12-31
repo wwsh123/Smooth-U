@@ -1,9 +1,9 @@
 {
   "id": "smooth-u-xyos",
   "name": "Smooth U · 逍遥 OS 联动",
-  "description": "向本机 Smooth U 提供今日重点与七天时间块，支持通知补录、AI 解析预览、确认创建任务和时段、随手记与工时控制。首次联机后支持任务栏离线读库和手动存草稿。",
+  "description": "待办、日程与通知共用逍遥任务库。支持逐条转入、工时核对、完成后安排关联日程和离线只读提醒。",
   "author": "Smooth U XYOS contributors",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "minAppVersion": "1.8.0",
   "isDesktopOnly": true
 }

@@ -218,7 +218,13 @@ pub fn draw(ui: &mut Ui) {
             suggestions::review(ui, list);
         } else {
             if on == Tab::Todo {
-                ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
+                ui.field(
+                    list.cut_bottom(36.0),
+                    Field::Todo,
+                    if st.cfg.home.xyos { crate::xyos::label("添加逍遥待办 · 默认所选日期", "Add XYOS task for selected day") } else { tr("Add a to-do") },
+                    Some(g::ADD),
+                    13.0,
+                );
                 list.cut_bottom(6.0);
             }
             let rows = rows(st, on);
@@ -777,7 +783,13 @@ fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
         n => ui.out.day = Some((list, n as f32 * EVENT)),
     }
     a.cut_top(8.0);
-    let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
+    let hint = if st.cfg.home.xyos {
+        crate::xyos::label("添加逍遥日程，例如 14:00 讨论", "Add XYOS event, e.g. 14:00 meeting")
+    } else if st.day == today {
+        tr("Add to today: lunch 13:00")
+    } else {
+        tr("Add to this day: lunch 13:00")
+    };
     ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
 }
 

@@ -48,12 +48,14 @@ async function collect(host, xy, lib, live, offline) {
             if (!valid(row) || !allowed(task,p=>refs.add(p))) continue;
             const title=lib.privacy.taskTitle(task,task.raw_task || task,90);
             if (!title || title==='受保护的任务') continue;
-            const item={...row,title,focus:data.focus.includes(row)};
+            const raw=task.raw_task||task;
+            const item={...row,title,focus:data.focus.includes(row),linked:!!raw.meta_smooth_parent_task,
+                follow:raw.meta_smooth_next_date?{date:raw.meta_smooth_next_date,title:raw.meta_smooth_next_title}:null};
             if (offline && row.canOpen && typeof task.summary==='string' && task.summary.trim()===title) {
                 offline.push({item,raw:task.summary,refs:[...refs]});
             }
             if (row.start && row.end) blocks.push(item);
-            if (row.canOpen && (ranked.has(row.id) || row.canBring || row.canStart || row.canResume)) candidates.push(item);
+            if (row.canOpen && (ranked.has(row.id) || row.canBring || row.canStart || row.canResume || row.scheduled)) candidates.push(item);
         }
         candidates.sort((a,b)=>(ranked.get(a.id)??Infinity)-(ranked.get(b.id)??Infinity));
         reader.verify(summary);
@@ -93,12 +95,12 @@ function grant(host,xy,rows,day,targets) {
 
 function create(host,xy,lib,ui,active) {
     const salt=randomBytes(32);
-    let pinned=[], pinnedDay, published=new Map();
+    let pinned=[], pinnedDay, published=new Map(), background=new Map();
     const sessions=new Set();
     const ready=()=>active() && !host.closed && xy.isInitialized && !xy._unloading && !xy._draining;
     const now=()=>xy.utils.date('now').toISODate();
     function syncDay(day) {
-        if (pinnedDay!==day) { pinnedDay=day; pinned=[]; published.clear(); }
+        if (pinnedDay!==day) { pinnedDay=day; pinned=[]; published.clear();background.clear(); }
     }
     async function select() {
         const value=await collect(host,xy,lib,ready);
@@ -107,7 +109,7 @@ function create(host,xy,lib,ui,active) {
             requireState(ready() && now()===value.day);
             if (pinned.includes(row.id)) pinned=pinned.filter(id=>id!==row.id);
             else pinned=[row.id,...pinned].slice(0,3);
-            published.clear();
+            published.clear();background.clear();
         });
     }
     async function task(action,target,live,minutes) {
@@ -118,6 +120,15 @@ function create(host,xy,lib,ui,active) {
             const data=await session.load();
             session.verify(data);
             requireState(live() && data.work && data.day===target.day);
+            if(action==='detail' && old.scheduled!==data.day && !old.running){
+                const api=(xy.task||xy.subsystems?.task)?.api;
+                const current=await api.getDatabaseTaskTarget(old.id);
+                requireState(live() && current && current.revision===old.revision && !current.archived && !current.retired &&
+                    !current.locked && !current.raw_task?.locked && lib.today.visible(host.app,current));
+                ui.focus();
+                await xy.utils.taskLink.open(xy,current);
+                return;
+            }
             const row=[...data.running,...data.focus,...data.agenda.items,...session.choices(data)]
                 .find(t=>t.id===old.id && t.revision===old.revision);
             requireState(valid(row));
@@ -130,6 +141,7 @@ function create(host,xy,lib,ui,active) {
                 requireState(Number.isFinite(minutes) && minutes>=0);
                 const result=await session.execute(data,row,{action:'finish',minutes});
                 ui.saved(result.warnings);
+                return result;
             } else {
                 requireState(action===target.timer && (action==='pause'?row.canPause:!row.canPause && (row.canStart || row.canResume)));
                 const warnings=await session.timer(data,row);
@@ -137,20 +149,21 @@ function create(host,xy,lib,ui,active) {
             }
         } finally { sessions.delete(session); session.close(); }
     }
-    async function handle({op,text,key,local},connected) {
+    async function handle({op,text,key,local,on},connected) {
         const live=()=>ready() && connected();
         requireState(live());
         const day=now();
         syncDay(day);
         if (op==='read') {
-            published.clear();
             const rows=local?[]:null;
             const value=await collect(host,xy,lib,live,rows);
-            const {data,targets}=project(value,salt,pinned);
+            const {data,targets}=project(value,salt,pinned,on);
             requireState(value.day===day && live());
-            published=targets;
+            // Background reads must not evict keys for a selected day.
+            if(on) published=targets;
+            else background=targets;
             if (local) {
-                try { data.local=grant(host,xy,rows,day,targets); }
+                try { data.local=grant(host,xy,rows,day,on && on!==day ? project(value,salt,pinned).targets : targets); }
                 catch { data.local=null; }
             }
             return data;
@@ -168,9 +181,9 @@ function create(host,xy,lib,ui,active) {
                 {mode:'capture',source:'Smooth U',initialText:text,date:day},{openResult:true,current:live});
             return;
         }
-        const entry=published.get(key);
+        const entry=published.get(key)||background.get(key);
         requireState(entry);
-        published.delete(key);
+        published.delete(key);background.delete(key);
         const target={...entry,day};
         if (op==='finish') {
             requireState(target.finish);
@@ -181,7 +194,7 @@ function create(host,xy,lib,ui,active) {
         }
     }
     return {handle,select,close(){
-        published.clear();
+        published.clear();background.clear();
         for (const session of sessions) session.close();
         sessions.clear();
     }};

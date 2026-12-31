@@ -111,7 +111,7 @@ impl Binding {
         }
     }
 
-    fn read(&self, today: Date) -> Option<Value> {
+    fn read(&self, today: Date, on: Option<Date>) -> Option<Value> {
         let deps: Vec<_> = self.spec["files"].as_array()?.iter().map(|p| self.unchanged(p) == Some(true)).collect();
         let allowed = self.spec["allowed"].as_object()?;
         let same_day = date(&self.spec["day"])? == today;
@@ -145,8 +145,12 @@ impl Binding {
             let running = meta["meta_execution"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()).is_some_and(|v| v["runningSince"].is_number());
             let rank = if same_day { grant[1].as_i64()? } else { -1 };
             let on_day = scheduled == Some(today);
-            if running || on_day || rank >= 0 || due.get(..10) == Some(today.key().as_str()) {
-                let kind = if running {
+            let other = on.is_some_and(|d| d != today);
+            let show = if other { scheduled == on && minute(&meta["meta_day_start"]).is_none() } else { running || on_day || rank >= 0 || due.get(..10) == Some(today.key().as_str()) };
+            if show {
+                let kind = if other {
+                    "planned"
+                } else if running {
                     "running"
                 } else if on_day {
                     "today"
@@ -156,17 +160,17 @@ impl Binding {
                 let task = json!({"title":name,"key":digest.get(..32)?,"kind":kind,"finish":false,"timer":""});
                 tasks.push(((!running, if rank >= 0 { rank } else { 3 }, !on_day), task));
             }
-            if scheduled.is_some_and(|d| (today..=today.add(6)).contains(&d)) && blocks.len() < 128 {
+            if scheduled.is_some_and(|d| (today..=today.add(44)).contains(&d) || on == Some(d)) && blocks.len() < 256 {
                 if let (Some(a), Some(b)) = (minute(&meta["meta_day_start"]), minute(&meta["meta_day_end"])) {
                     if a < b {
-                        blocks.push(json!({"day":when,"start":a,"end":b,"title":name}));
+                        blocks.push(json!({"day":when,"start":a,"end":b,"title":name,"linked":meta["meta_smooth_parent_task"].is_string()}));
                     }
                 }
             }
         }
         tasks.sort_by_key(|t| t.0);
-        let tasks: Vec<_> = tasks.into_iter().take(3).map(|(_, t)| t).collect();
-        Some(json!({"v":1,"ok":true,"offline":true,"day":today.key(),"tasks":tasks,"blocks":blocks}))
+        let tasks: Vec<_> = tasks.into_iter().take(if on.is_some() { 96 } else { 3 }).map(|(_, t)| t).collect();
+        Some(json!({"v":1,"ok":true,"offline":true,"day":today.key(),"on":on.map(|d|d.key()),"tasks":tasks,"blocks":blocks}))
     }
 }
 
@@ -238,7 +242,7 @@ pub(super) fn request(dir: &Path, q: &Value, cancel: &AtomicBool) -> Option<Valu
     }
     let heading = HSTRING::from(label("逍遥 OS · 本机数据库", "XYOS · Local database"));
     match q["op"].as_str()? {
-        "read" => return binding.read(day),
+        "read" => return binding.read(day, q.get("on").and_then(date)),
         "draft" => {
             let text = q["text"].as_str()?;
             super::draft(text)?;
@@ -256,7 +260,7 @@ pub(super) fn request(dir: &Path, q: &Value, cancel: &AtomicBool) -> Option<Valu
             save(&binding, day, text)?;
         }
         "detail" => {
-            let view = binding.read(day)?;
+            let view = binding.read(day, q.get("on").and_then(date))?;
             let task = view["tasks"].as_array()?.iter().find(|t| t["key"] == q["key"])?;
             let msg = HSTRING::from(format!("{}\n\n{}", title(&task["title"])?, label("只读查看。点「打开逍遥」可进入执行工作台。", "Read only. Use Open XYOS for the workbench.")));
             unsafe { MessageBoxW(None, &msg, &heading, MB_OK | MB_SETFOREGROUND) };
@@ -303,21 +307,27 @@ mod tests {
             assert_ne!(fs::read(dir.join(FILE)).unwrap(), spec.to_string().as_bytes());
             assert!(call("start").is_none() && call("finish").is_none() && call("pause").is_none());
             let binding = Binding::load(&dir).unwrap();
-            let data = binding.read(day).unwrap();
+            let data = binding.read(day, None).unwrap();
             let view = super::super::Snapshot::parse(&data, day).unwrap();
             assert!(view.offline && view.tasks.len() == 1 && view.tasks[0].timer.is_empty() && !view.tasks[0].finish);
             assert_eq!(view.tasks[0].title, "Example");
+            let tasks = binding.read(day, Some(day.add(7))).unwrap();
+            assert_eq!(tasks["tasks"][0]["kind"], "planned");
+            assert_eq!(tasks["tasks"][0]["title"], "Book room");
+            let far = binding.read(day, Some(Date::new(2027, 3, 4))).unwrap();
+            let distant = super::super::Snapshot::parse(&far, day).unwrap();
+            assert!(distant.blocks.iter().any(|b| b.title.ends_with("↳ Meeting")));
             assert_eq!(view.blocks.len(), 2);
             assert_eq!(view.blocks[0].start, day.at(540));
-            assert_eq!(binding.read(day.add(1)).unwrap()["tasks"][0]["title"], "Tomorrow");
+            assert_eq!(binding.read(day.add(1), None).unwrap()["tasks"][0]["title"], "Tomorrow");
             save(&binding, day, "测试\n---\n- [ ] sample\n\x60\x60\x60\x60\nquote: \"ok\"").unwrap();
         } else if stage == "changed" {
-            let view = Binding::load(&dir).unwrap().read(day).unwrap();
+            let view = Binding::load(&dir).unwrap().read(day, None).unwrap();
             assert_eq!(view["tasks"], json!([]));
             assert_eq!(view["blocks"].as_array().unwrap().len(), 1);
             assert!(call("read").unwrap()["offline"] == true);
         } else if stage == "revoked" {
-            let view = Binding::load(&dir).unwrap().read(day).unwrap();
+            let view = Binding::load(&dir).unwrap().read(day, None).unwrap();
             assert_eq!(view["tasks"], json!([]));
             assert_eq!(view["blocks"], json!([]));
         } else {

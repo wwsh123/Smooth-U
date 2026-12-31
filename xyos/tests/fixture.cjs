@@ -39,6 +39,6 @@ function fixture() {
     const host={app:{vault,metadataCache:{isUserIgnored:p=>p==='Tasks/hidden.md'}},manifest:{dir:'.'},openExecutionWorkbench:()=>({})};
     const ui={focus(){},saved(){},confirm(row,submit){confirmations.push({row,submit});}};
     const ctl=adapter.create(host,xy,adapter.modules(host),ui,()=>active);
-    return {rows, drafts, writes, opened, confirmations, handle:ctl.handle, call:request=>ctl.handle(request,()=>true),close(){active=false;ctl.close();}};
+    return {host,xy,api,rows, drafts, writes, opened, confirmations, handle:ctl.handle, call:request=>ctl.handle(request,()=>true),close(){active=false;ctl.close();}};
 }
 module.exports={fixture};

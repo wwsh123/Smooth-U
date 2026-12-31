@@ -138,6 +138,7 @@ pub enum Tick {
     Weather,
     Calendars,
     Xyos,
+    XyosAlarm,
     Oclock,
     Github,
     Limits,
@@ -312,6 +313,7 @@ pub struct App {
     pub run: Run,
     pub link: Link,
     pub archive: crate::xyos::corpus::Archive,
+    pub xy_alarms: crate::xyos::alarms::Alarms,
     pub breaks: crate::oclock::Controller,
     rx: Receiver<Msg>,
     host: isize,
@@ -546,6 +548,7 @@ impl App {
             motion: Motion::default(),
             run,
             archive: Default::default(),
+            xy_alarms: Default::default(),
             breaks: Default::default(),
             link,
             rx,
@@ -986,6 +989,7 @@ impl App {
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::Xyos => self.xyos_refresh(),
+            Tick::XyosAlarm => self.xy_alarm_poll(false),
             Tick::Oclock => self.oclock_tick(self.visible),
             Tick::Chat => self.chat_due(),
             Tick::Arrange => self.preview_frame(),
@@ -994,6 +998,7 @@ impl App {
                 let was = std::mem::replace(&mut self.st.now, util::local_now());
                 let was_day = was.div_euclid(86_400);
                 self.remind(was);
+                self.xy_alarm_poll(true);
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 if self.st.now.div_euclid(86_400) != was_day {
                     self.dirty |= topic::GITHUB;
@@ -2092,6 +2097,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Msg::Xyos(reply) => self.xyos_reply(reply),
+            Msg::XyosAlarm(reply) => self.xy_alarm_reply(reply),
             Msg::Corpus(reply) => self.corpus_reply(reply),
             Msg::Oclock(reply) => self.oclock_reply(reply),
             Msg::Events(_, v) => {
@@ -3495,7 +3501,7 @@ impl App {
         }
     }
     /// Do others see the screen? Asked when there is something to tell, so nobody has to watch for it.
-    fn shared(&self) -> bool {
+    pub(crate) fn shared(&self) -> bool {
         self.st.cfg.alerts.quiet_shared && os::privacy::shared()
     }
     pub fn quiet(&self) -> bool {
@@ -3946,7 +3952,7 @@ impl App {
         self.say_long(&title, when.trim_end(), To::Event(link));
     }
     /// Say something that somebody who has just left the desk should still find.
-    fn say_long(&mut self, title: &str, body: &str, to: To) {
+    pub(crate) fn say_long(&mut self, title: &str, body: &str, to: To) {
         {
             let t = self.say_toast(title, body);
             (t.to, t.until) = (to, t.until.map(|d| d.max(Instant::now() + Duration::from_secs(20))));
@@ -4194,6 +4200,11 @@ impl App {
     /// Take over what somebody else wrote into the settings file, and leave the file as it is. What was changed in the program
     /// and is not written yet comes first.
     fn reread(&mut self) {
+        // The companion posts one empty flag after an acknowledged write. No task text on disk.
+        if self.st.cfg.home.xyos && file("xyos-v1.changed").is_file() && std::fs::remove_file(file("xyos-v1.changed")).is_ok() {
+            self.after(Tick::Xyos, 0);
+            self.after(Tick::XyosAlarm, 0);
+        }
         let path = file(CONFIG);
         if self.unsaved.config || written(&path) == self.config_at {
             return;

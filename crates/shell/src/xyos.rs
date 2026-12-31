@@ -1,4 +1,5 @@
-//! Optional XYOS adapter. No connection at startup and no shadow copy of the task database.
+//! Optional XYOS adapter. No shadow copy of the task database.
+pub mod alarms;
 pub mod corpus;
 mod offline;
 pub(crate) use offline::diary_paths;
@@ -15,7 +16,7 @@ pub(crate) fn break_timeline(cancel: &AtomicBool) -> Option<crate::oclock::Timel
 pub mod suggestions;
 use crate::app::{App, Tick};
 use crate::jobs::Msg;
-use crate::state::{Act, What};
+use crate::state::{Act, Field, What};
 use crate::ui::{g, Kind, Ui};
 use crate::views::topic;
 use serde_json::{json, Value};
@@ -47,6 +48,8 @@ pub fn label(zh: &'static str, en: &'static str) -> &'static str {
 #[derive(Clone)]
 pub enum Action {
     Read,
+    Plan(Field, Box<Value>),
+    Import(Box<Action>),
     Desk,
     Notice(u64),
     Compose(u64),
@@ -83,15 +86,22 @@ impl Snapshot {
         if date(&v["day"])? != today {
             return None;
         }
+        let on = if v["on"].is_null() { None } else { Some(date(&v["on"])?) };
+        let limit = if on.is_some() { 96 } else { 3 };
         let mut view = Self { offline: v["offline"] == true, ..Self::default() };
         for t in v["tasks"].as_array()? {
             let key = t["key"].as_str()?;
             let timer = t["timer"].as_str()?;
             let kind = t["kind"].as_str()?;
-            if view.offline && (!timer.is_empty() || t["finish"] != false) {
+            if (view.offline || kind == "planned") && (!timer.is_empty() || t["finish"] != false) {
                 return None;
             }
-            if view.tasks.len() >= 3 || !hex(key) || view.tasks.iter().any(|r| r.key == key) || !matches!(timer, "start" | "pause" | "") || !matches!(kind, "running" | "today" | "suggestion") {
+            if view.tasks.len() >= limit
+                || !hex(key)
+                || view.tasks.iter().any(|r| r.key == key)
+                || !matches!(timer, "start" | "pause" | "")
+                || !matches!(kind, "running" | "today" | "suggestion" | "planned")
+            {
                 return None;
             }
             view.tasks.push(Task { key: key.into(), title: title(&t["title"])?.into(), kind: kind.into(), timer: timer.into(), finish: t["finish"].as_bool()? });
@@ -99,10 +109,10 @@ impl Snapshot {
         for b in v["blocks"].as_array()? {
             let day = date(&b["day"])?;
             let (a, z) = (b["start"].as_i64()?, b["end"].as_i64()?);
-            if view.blocks.len() >= 128 || !(today..=today.add(6)).contains(&day) || !(0 <= a && a < z && z <= 1440) {
+            if view.blocks.len() >= 256 || (!(today..=today.add(44)).contains(&day) && Some(day) != on) || !(0 <= a && a < z && z <= 1440) {
                 return None;
             }
-            let name = format!("{} · {}", label("逍遥", "XYOS"), title(&b["title"])?);
+            let name = format!("{} · {}{}", label("逍遥", "XYOS"), if b["linked"] == true { "↳ " } else { "" }, title(&b["title"])?);
             view.blocks.push(Event { title: name, place: String::new(), start: day.at(a), end: day.at(z), all_day: false, link: None });
         }
         Some(view)
@@ -113,6 +123,8 @@ impl Snapshot {
 pub struct Bridge {
     snapshot: Option<Snapshot>,
     pending: Option<Arc<AtomicBool>>,
+    reading: bool,
+    submitted: Option<(Field, String, String)>,
 }
 impl Bridge {
     pub fn count(&self) -> usize {
@@ -132,6 +144,8 @@ impl Bridge {
         self.snapshot = None;
     }
     fn clear(&mut self) {
+        self.submitted = None;
+        self.reading = false;
         if let Some(t) = self.pending.take() {
             t.store(true, Ordering::Release);
         }
@@ -157,7 +171,7 @@ fn send(dir: &Path, mut request: Value, cancel: &AtomicBool, wake: bool) -> Opti
     // a handshake, timeout, rejected request, or ambiguous transport failure.
     let missing = |e: std::io::Error, q: &Value| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            if q["op"] == "compose" && wake && !cancel.load(Ordering::Acquire) {
+            if (q["op"] == "compose" || q["op"] == "plan") && wake && !cancel.load(Ordering::Acquire) {
                 let endpoint = dir.join("xyos-v1.endpoint");
                 let old = std::fs::read(&endpoint).ok();
                 offline::wake_editor(dir)?;
@@ -203,7 +217,7 @@ fn send(dir: &Path, mut request: Value, cancel: &AtomicBool, wake: bool) -> Opti
             std::thread::sleep(Duration::from_millis(16));
             continue;
         }
-        if line.len() + ready as usize > 128 * 1024 {
+        if line.len() + ready as usize > 320 * 1024 {
             return None;
         }
         let mut buf = [0u8; 4096];
@@ -268,10 +282,43 @@ pub fn check() -> i32 {
 fn draft(text: &str) -> Option<Value> {
     (!text.trim().is_empty() && text.len() <= 8192 && !text.contains('\0')).then(|| json!({"op":"draft","text":text}))
 }
+fn plan(text: &str, day: Date, minute: Option<i64>, origin: &str, event: bool) -> Option<Value> {
+    let text = text.trim();
+    if text.is_empty() || text.encode_utf16().count() > 500 || text.chars().any(char::is_control) {
+        return None;
+    }
+    let time = minute.map(|m| format!("{:02}:{:02}", m / 60, m % 60)).unwrap_or_default();
+    Some(json!({"text":text,"date":day.key(),"time":time,"kind":if event || minute.is_some(){"event"}else{"todo"},"origin":origin}))
+}
+
+// Parse the execution date only. Dates in an unconfirmed booking remain in the title.
+pub(crate) fn quick(text: &str, today: Date, page: Date, field: Field) -> Option<Action> {
+    const BOOKING: &str = "预约";
+    let cutoff = if field == Field::Todo { text.find(BOOKING).unwrap_or(text.len()) } else { text.len() };
+    let (prefix, intent) = text.split_at(cutoff);
+    let mut action = prefix.to_string();
+    if let Some((md, rest)) = prefix.split_once('日') {
+        if let Some((m, d)) = md.split_once(['.', '月']) {
+            if [m, d].iter().all(|v| !v.is_empty() && v.len() <= 2 && v.bytes().all(|c| c.is_ascii_digit())) {
+                let year = today.y + i32::from(today.m == 12 && m.parse::<u8>().ok() == Some(1));
+                action = format!("{year}-{m:0>2}-{d:0>2} {rest}");
+            }
+        }
+    }
+    if !intent.is_empty() {
+        action.push(' ');
+        action.push_str(BOOKING);
+    }
+    let entry = smooth_core::quickadd::parse(&action, today, page)?;
+    let name = entry.title + intent.strip_prefix(BOOKING).unwrap_or("");
+    Some(Action::Plan(field, Box::new(plan(&name, entry.day, entry.minutes, "quick", field == Field::Agenda)?)))
+}
+
 impl App {
     pub fn xyos_reset(&mut self) {
         self.cancel(Tick::Xyos);
         self.st.xyos.clear();
+        self.xy_alarm_reset();
         if !self.st.cfg.home.xyos {
             offline::forget(&util::data_dir());
         }
@@ -286,7 +333,19 @@ impl App {
     fn xyos_request(&self, action: Action) -> Option<(&'static str, Value)> {
         let st = &self.st;
         Some(match action {
-            Action::Read => ("read", json!({"local":true})),
+            Action::Read => ("read", json!({"local":true,"on":st.day.key()})),
+            Action::Plan(_, v) => ("plan", *v),
+            Action::Import(item) => (
+                "plan",
+                match *item {
+                    Action::Todo(i, t) if !t.done && st.todos.get(i) == Some(&t) => plan(&t.text, t.day, None, "import", false)?,
+                    Action::Event(i, e) if st.own.get(i) == Some(&e) => {
+                        let m = minutes(e.start);
+                        plan(&e.title, Date::of(e.start), (m != 0).then_some(m), "import", m != 0)?
+                    }
+                    _ => return None,
+                },
+            ),
             Action::Desk => ("desk", json!({})),
             Action::Compose(key) => ("compose", st.suggestion_input(key)?),
             Action::Notice(key) => ("draft", draft(&st.suggestion_text(key)?)?),
@@ -313,7 +372,11 @@ impl App {
                 if !(op == "detail" || op == "finish" && t.finish || !t.timer.is_empty() && t.timer == op) {
                     return None;
                 }
-                (op, json!({"key":key}))
+                if op == "detail" && st.xyos.snapshot.as_ref()?.offline {
+                    (op, json!({"key":key,"on":st.day.key()}))
+                } else {
+                    (op, json!({"key":key}))
+                }
             }
         })
     }
@@ -321,16 +384,25 @@ impl App {
         if !self.st.cfg.home.xyos {
             return;
         }
-        if self.st.xyos.pending.is_some() {
+        if self.st.xyos.pending.is_some() && (!self.st.xyos.reading || matches!(action, Action::Read)) {
             if !matches!(action, Action::Read) {
                 self.say("XYOS", label("正在连接，请稍后操作", "Busy, please try again shortly"));
             }
             return;
         }
+        let submitted = match &action {
+            Action::Plan(f, _) => Some((*f, self.st.draft(*f).to_owned(), self.st.draft(Field::PlanAt).to_owned())),
+            _ => None,
+        };
         let Some((op, mut request)) = self.xyos_request(action) else {
             self.say("XYOS", label("内容已变或超过 8 KiB，请重新选择", "Item changed or over 8 KiB"));
             return;
         };
+        if let Some(t) = self.st.xyos.pending.take() {
+            t.store(true, Ordering::Release);
+        }
+        self.st.xyos.reading = op == "read";
+        self.st.xyos.submitted = submitted;
         request["v"] = json!(1);
         request["op"] = json!(op);
         let link = self.link.clone();
@@ -346,8 +418,8 @@ impl App {
                             offline::remember(&dir, &v["local"], &ticket);
                         } else {
                             offline::forget(&dir);
-                            // An older companion rejects the optional pairing field.
-                            value = exchange(&dir, json!({"op":"read","v":1}), &ticket);
+                            // A rejected request must never substitute today's rows on another date.
+                            value = None;
                         }
                     }
                 }
@@ -361,14 +433,33 @@ impl App {
             return;
         }
         self.st.xyos.pending = None;
+        self.st.xyos.reading = false;
+        let submitted = self.st.xyos.submitted.take();
         let ok = reply.value.as_ref().filter(|v| v["ok"] == true);
         if reply.op == "read" {
             if !matches!(self.panel(), Some(What::Home | What::Calendar)) {
                 return;
             }
+            if ok.and_then(|v| date(&v["on"])).is_some_and(|d| d != self.st.day) {
+                self.after(Tick::Xyos, 0);
+                return;
+            }
             self.st.xyos.snapshot = ok.and_then(|v| Snapshot::parse(v, self.st.today()));
         } else {
-            if reply.op == "compose" && ok.is_none() {
+            if reply.op == "plan" && ok.is_some() {
+                if let Some((field, text, at)) = submitted {
+                    if self.st.draft(field) == text {
+                        if field == Field::PlanTitle {
+                            if self.st.draft(Field::PlanAt) == at {
+                                self.st.clear_review();
+                            }
+                        } else {
+                            self.st.drafts.remove(&field);
+                        }
+                    }
+                }
+                self.say("XYOS", label("请在逍遥 OS 预览并确认创建", "Review and confirm in XYOS"));
+            } else if matches!(reply.op, "compose" | "plan") && ok.is_none() {
                 self.say("XYOS", label("请打开已配对的 Obsidian 库，检查联动插件后重试", "Open the paired Obsidian vault and check the companion"));
             } else if ok.is_none() {
                 self.say("XYOS", label("未确认结果，请在逍遥 OS 核对后再试", "Unconfirmed. Check XYOS before retrying."));
@@ -389,16 +480,21 @@ impl App {
 }
 
 pub fn draft_button(ui: &mut Ui, r: &mut Rect, action: Action) {
+    ui.button(r.cut_right(76.).center(72., 26.), None, label("转入逍遥", "Import"), Kind::Normal, Act::Xyos(Action::Import(Box::new(action.clone()))));
     ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::EDIT, label("预览逍遥随手记", "Preview in XYOS"), Act::Xyos(action));
 }
 pub fn draw(ui: &mut Ui, a: &mut Rect, h: f32) {
     let b = &ui.st.xyos;
     let mut header = a.cut_top(h);
     let local = b.snapshot.as_ref().is_some_and(|s| s.offline);
+    let selected;
     let title = if b.pending.is_some() {
         label("逍遥 · 连接中", "XYOS · Connecting")
     } else if b.snapshot.is_none() {
         label("逍遥 · 请打开 Obsidian 连接", "XYOS · Open Obsidian to pair")
+    } else if ui.st.day != ui.st.today() {
+        selected = format!("{} · {} {}", label("逍遥", "XYOS"), ui.st.day.key(), if local { label("只读", "Read only") } else { label("待办", "Tasks") });
+        &selected
     } else if local {
         if b.count() == 0 {
             label("逍遥 · 本机暂无重点", "XYOS · Local, no tasks")
@@ -406,9 +502,9 @@ pub fn draw(ui: &mut Ui, a: &mut Rect, h: f32) {
             label("逍遥 · 本机只读", "XYOS · Read only")
         }
     } else if b.count() == 0 {
-        label("逍遥 · 今日暂无重点", "XYOS · No tasks today")
+        label("逍遥 · 今日暂无待办", "XYOS · No tasks today")
     } else {
-        label("逍遥 · 今日重点", "XYOS · Today")
+        label("逍遥 · 今日执行", "XYOS · Today")
     };
     ui.icon_button(header.cut_right(32.).center(28., 28.), g::REFRESH, label("刷新逍遥 OS", "Refresh XYOS"), Act::Xyos(Action::Read));
     ui.button(header.cut_right(104.).center(100., 28.), None, if local { label("打开逍遥", "Open XYOS") } else { label("执行工作台", "Open XYOS") }, Kind::Quiet, Act::Xyos(Action::Desk));
@@ -426,6 +522,7 @@ pub fn draw(ui: &mut Ui, a: &mut Rect, h: f32) {
             ui.icon_button(r.cut_right(32.).center(26., 26.), glyph, tip, act(op));
         }
         let tag = match t.kind.as_str() {
+            "planned" => label("排期", "Planned"),
             "running" => label("计时中", "Active"),
             "suggestion" => label("备选", "Idea"),
             _ => label("今日", "Today"),
@@ -441,7 +538,7 @@ pub fn demo(day: Date, local: bool) -> Bridge {
     let mut value = json!({"day":day.key(),"tasks":[
         {"title":label("校对报告","Review report"),"key":"a".repeat(32),"kind":"running","timer":"pause","finish":false},
         {"title":label("整理项目材料","Prepare materials"),"key":"b".repeat(32),"kind":"today","timer":"","finish":true}
-    ],"blocks":[{"day":day.key(),"title":label("整理项目材料","Prepare materials"),"start":870,"end":900}]});
+    ],"blocks":[{"day":day.key(),"title":label("场地勘查","Venue visit"),"linked":true,"start":870,"end":900}]});
     if local {
         value["offline"] = json!(true);
         for task in value["tasks"].as_array_mut().unwrap() {
@@ -449,7 +546,7 @@ pub fn demo(day: Date, local: bool) -> Bridge {
             task["finish"] = json!(false);
         }
     }
-    Bridge { snapshot: Snapshot::parse(&value, day), pending: None }
+    Bridge { snapshot: Snapshot::parse(&value, day), ..Default::default() }
 }
 
 #[cfg(test)]
@@ -474,6 +571,25 @@ mod tests {
         assert!(ticket.load(Ordering::Acquire));
         assert!(!b.accepts(&ticket));
         assert_eq!((b.rows(false), b.blocks().count()), (0, 0));
+    }
+    #[test]
+    fn separate_action_day_from_unconfirmed_booking() {
+        let day = Date::new(2031, 1, 1);
+        let seed = |text: &str, field| match quick(text, day, day.add(6), field).unwrap() {
+            Action::Plan(_, v) => *v,
+            _ => panic!(),
+        };
+        let t = seed("1.7日联系会务预约1.14日的场地", Field::Todo);
+        assert_eq!(seed("1月7日联系会务预约1月14日的场地", Field::Todo)["date"], "2031-01-07");
+        assert_eq!(t["date"], "2031-01-07");
+        assert_eq!(t["kind"], "todo");
+        assert!(t["text"].as_str().unwrap().ends_with("预约1.14日的场地"));
+        assert_eq!(seed("预约1月14日的场地", Field::Todo)["date"], "2031-01-07");
+        let e = seed("14:30 Meeting", Field::Agenda);
+        assert_eq!(e["kind"], "event");
+        assert_eq!(e["time"], "14:30");
+        assert_eq!(e["date"], t["date"]);
+        assert!(plan("a\nb", day, None, "quick", false).is_none());
     }
     #[test]
     fn only_valid_time_blocks_and_keys() {
@@ -506,6 +622,7 @@ mod tests {
         let out = draw(&st);
         assert!(out.spots.iter().any(|x| matches!(x.act, Act::Xyos(Action::Task("pause", _)))));
         assert!(out.spots.iter().any(|x| matches!(x.act, Act::TodoDone(0))));
+        assert!(out.spots.iter().any(|x| matches!(x.act, Act::Xyos(Action::Import(_)))));
         st.xyos = demo(day, true);
         let offline = draw(&st);
         assert!(offline.spots.iter().any(|x| matches!(x.act, Act::Xyos(Action::Task("detail", _)))));

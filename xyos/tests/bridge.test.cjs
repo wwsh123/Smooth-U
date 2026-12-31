@@ -140,3 +140,99 @@ linked('real XYOS assistant chat and manual writer with isolated provider, sched
     assert(!writes[1].meta_day_start);
     manual.close();
 });
+
+test('plan seeds never accept a parent, completion, invalid dates or write instructions',()=>{
+    const seed={op:'plan',origin:'quick',date:'2099-01-07',kind:'todo',text:'Book room',time:''};
+    assert.deepEqual(processRequest(seed),seed);
+    for(const bad of [{parent:'x'},{status:'done'},{date:'2099-02-29'},{origin:'auto'},{time:'09:45'},{kind:'event',time:'25:00'}])
+        assert.throws(()=>processRequest({...seed,...bad}));
+    assert.throws(()=>processRequest({op:'read',on:'2099-02-29'}));
+    assert.deepEqual(editor.nextHint('联系会务预约1.14日的场地',seed.date),{date:'2099-01-14',title:'场地'});
+    assert.deepEqual(editor.nextHint('预约 1 月 14 日的场地',seed.date),{date:'2099-01-14',title:'场地'});
+    assert.equal(editor.nextHint('预约2月30日的场地',seed.date),null);
+});
+
+linked('selected date and read-only background requests keep the right actions',async()=>{
+    const f=fixture();
+    try{
+        const t=f.rows[1];
+        t.scheduled_date='2027-03-04';
+        t.raw_task={};
+        const selected=await f.call({op:'read',local:true,on:t.scheduled_date});
+        assert.equal(selected.tasks.length,1);
+        const [{key,kind,timer,finish}]=selected.tasks;
+        assert.deepEqual([kind,timer,finish],['planned','',false]);
+        await f.call({op:'read'});
+        await f.call({op:'detail',key});
+        assert.deepEqual(f.opened,[t.task_id]);
+        t.raw_task={meta_day_start:'09:00',meta_day_end:'10:00',meta_smooth_parent_task:'JUA-demo'};
+        const later=await f.call({op:'read',on:t.scheduled_date});
+        assert.equal(later.tasks.length,0);
+        assert.equal(later.blocks.find(b=>b.day===t.scheduled_date).linked,true);
+        assert.doesNotMatch(JSON.stringify(later),/JUA-demo/);
+    }finally{f.close();}
+});
+
+linked('native in-memory XYOS ledger: import, start, pause, complete, explicitly confirm a single linked event',async()=>{
+    const load=require('node:module').createRequire(require('node:path').resolve(process.env.XYOS_TEST_PLUGIN,'main.js'));
+    const lib={natural:load('./runtime/xy/plugin/natural-task.cjs'),today:load('./runtime/xy/plugin/today-model.cjs')};
+    const db=new (require('node:sqlite').DatabaseSync)(':memory:');
+    const mut=load('./runtime/xy/integrations/task_mutations.cjs');
+    const queries=load('./runtime/xy/integrations/task_queries.cjs');
+    const f=fixture(),{host,xy,api}=f;
+    try{
+        load('./runtime/xy/integrations/task_writes.cjs').initialize(db);
+        xy.registry={records:new Set(['task']),isDisabled:()=>false,isIsolated:()=>false};
+        const read=id=>queries.get(db,id);
+        const all=()=>db.prepare('SELECT task_id FROM tasks').all().map(row=>read(row.task_id));
+        api.getTaskCreationContract=()=>({persistentRequestIds:true});
+        api.getScheduleSnapshot=date=>({ok:true,date,items:[]});
+        api.getTasks=all;
+        api.getDatabaseTaskTarget=read;
+        api.getDatabaseTaskStates=ids=>ids.map(id=>({...read(id),source_path:null}));
+        api.createTask=input=>{
+            const {id,duplicate}=mut.insert(db,input,{});
+            return {...read(id),ok:true,duplicate};
+        };
+        api.executeDayTask=({taskId,expectedRevision,action,beforeSubmit,actualHours})=>{
+            beforeSubmit(read(taskId));
+            const running=action==='start';
+            const updates={status:action==='finish'?'done':running?'doing':'todo',
+                meta_execution:JSON.stringify({version:1,seconds:0,receipts:{},days:{},runningSince:running?Date.parse('2026-12-31T09:00:00+08:00'):null,runningDay:'2026-12-31'})};
+            if(action==='finish')Object.assign(updates,{actual_hours:actualHours,meta_time_source:'manual'});
+            return mut.update(db,{taskId,expectedRevision,updates},{});
+        };
+        const open=seed=>editor.session(host,xy,lib,()=>true,seed);
+        const task={kind:'todo',title:'Book room',time:'',date:'2026-12-31',minutes:'',place:'',nextTitle:'Review',nextDate:'2099-01-14'};
+        const seed={op:'plan',origin:'import',text:task.title,date:task.date,kind:task.kind,time:''};
+        const first=open(seed);
+        await first.preview(task);
+        assert.equal(all().length,0);
+        await first.confirm(task);
+        assert.equal(all().length,1);
+        await assert.rejects(open(seed).preview({...task,title:'Edited'}),/已经转入/);
+        const row=async()=> (await f.call({op:'read',on:task.date})).tasks[0];
+        await f.call({op:'start',key:(await row()).key});
+        await f.call({op:'pause',key:(await row()).key});
+        await f.call({op:'finish',key:(await row()).key});
+        assert.equal(all()[0].status,'todo');
+        assert.equal(f.confirmations[0].row.follow.title,'Review');
+        await f.confirmations[0].submit(15);
+        const [done]=all();
+        assert.equal(done.status,'done');
+        assert.equal(done.actual_hours,0.25);
+        assert.equal(all().length,1);
+        const follow={parent:done.task_id,revision:done.revision};
+        const event={title:'Review',date:task.nextDate,kind:'event',time:'09:30',minutes:'45',place:''};
+        const appointment=open(follow);
+        await assert.rejects(open({...follow,revision:1}).preview(event),/状态/);
+        await appointment.preview(event);
+        assert.equal(all().length,1);
+        await appointment.confirm(event);
+        assert.equal(all().length,2);
+        assert.equal(read('JUA-'+editor.nextKey(done.task_id)).raw_task.meta_smooth_parent_task,done.task_id);
+        await assert.rejects(open(follow).preview({...event,time:'10:00'}),/已有后续日程/);
+        const {blocks}=await f.call({op:'read',on:event.date});
+        assert.deepEqual(blocks,[{day:event.date,title:event.title,start:570,end:615,linked:true}]);
+    }finally{f.close();db.close();}
+});

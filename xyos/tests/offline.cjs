@@ -22,8 +22,8 @@ try {
     db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE tasks(task_id,summary,revision,scheduled_date,due_date,data_json,status,archived_at,priority)');
     const insert=db.prepare("INSERT INTO tasks VALUES(?,?,1,?,NULL,?,'todo',NULL,'high')");
     const rows=[];
-    for(const [id,raw,date] of [['a','Example',day],['b','Tomorrow',next],['c','Not visible',day],['d','Changed',day]]) {
-        insert.run(id,raw,date,JSON.stringify({meta_day_start:'09:00',meta_day_end:'10:00'}));
+    for(const [id,raw,date] of [['a','Example',day],['b','Tomorrow',next],['c','Not visible',day],['d','Changed',day],['e','Book room','2027-01-07'],['f','Meeting','2027-03-04']]) {
+        insert.run(id,raw,date,JSON.stringify(id==='e'?{}:{meta_day_start:'09:00',meta_day_end:'10:00',...(id==='f'?{meta_smooth_parent_task:'e'}:{})}));
         if(id!=='c') rows.push({item:{id,revision:1},raw,refs:[id+'.md']});
     }
     db.exec("UPDATE tasks SET revision=2 WHERE task_id='d'");

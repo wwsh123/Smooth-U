@@ -532,6 +532,10 @@ impl App {
 
             Act::Day(d) => {
                 self.st.day = d;
+                if self.st.cfg.home.xyos {
+                    self.st.xyos.hide();
+                    self.after(Tick::Xyos, 0);
+                }
                 self.dirty |= topic::VIEW;
             }
             Act::Forecast(n) => {
@@ -1185,6 +1189,14 @@ impl App {
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
+                if self.st.cfg.home.xyos {
+                    if let Some(action) = crate::xyos::quick(&text, today, self.st.day, f) {
+                        self.xyos_action(action);
+                    } else {
+                        self.say("XYOS", crate::xyos::label("请填写 1 至 500 字的单行标题", "Enter a single line title (1–500 characters)"));
+                    }
+                    return;
+                }
                 // On another day's page a day has to be named only to mean a different one.
                 let page = if f == Field::Agenda { self.st.day } else { today };
                 let Some(e) = quickadd::parse(&text, today, page) else { return };

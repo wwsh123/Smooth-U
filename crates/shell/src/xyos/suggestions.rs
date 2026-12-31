@@ -1,5 +1,5 @@
 //! In-memory suggestions from notifications already visible to Smooth U.
-//! Nothing is persisted until the user reviews and confirms a local item.
+//! Only prepare a seed for the shared XYOS review dialog.
 mod detect;
 use super::label;
 use crate::acts::At;
@@ -10,7 +10,6 @@ use crate::views::topic;
 use detect::Hint;
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
-use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::Rect;
 use smooth_platform::{notify::Note, util};
 use std::collections::{hash_map::DefaultHasher, HashSet};
@@ -141,7 +140,7 @@ impl State {
         true
     }
 
-    fn confirm_proposal(&mut self, key: u64) -> Result<bool, &'static str> {
+    fn confirm_proposal(&self, key: u64) -> Result<serde_json::Value, &'static str> {
         let Some((k, event)) = self.suggestions.review else { return Err("请重新选择通知") };
         if k != key || self.proposal(key).is_none() {
             return Err("原通知已变化，请重新核对");
@@ -150,7 +149,7 @@ impl State {
         if title.is_empty() || title.chars().count() > 160 || title.chars().any(char::is_control) {
             return Err("请填写 1 至 160 字的单行标题");
         }
-        if event {
+        let (day, time) = if event {
             if !self.cfg.home.calendar {
                 return Err("请先启用日历");
             }
@@ -163,8 +162,7 @@ impl State {
             {
                 return Err("已有同名同时间日程，未重复添加");
             }
-            self.own.push(OwnEvent { title, start });
-            self.day = Date::of(start);
+            (Date::of(start), Some(smooth_core::date::minutes(start)))
         } else {
             if !self.cfg.home.todo {
                 return Err("请先启用待办");
@@ -172,11 +170,9 @@ impl State {
             if self.todos.iter().any(|t| !t.done && t.text == title) {
                 return Err("已有同名未完成待办，未重复添加");
             }
-            self.todos.push(Todo { text: title, day: self.today(), done: false });
-            self.tab = Tab::Todo;
-        }
-        self.hide_proposal(key);
-        Ok(event)
+            (self.today(), None)
+        };
+        super::plan(&title, day, time, "notice", event).ok_or("请核对标题")
     }
 }
 
@@ -207,20 +203,13 @@ impl App {
                 self.set_field(None);
                 self.st.hide_proposal(key);
             }
-            Choice::Confirm => {
-                self.set_field(None);
-                match self.st.confirm_proposal(key) {
-                    Ok(true) => {
-                        self.events_changed();
-                        self.say("Smooth U", label("已添加本机日程", "Event added"));
-                    }
-                    Ok(false) => {
-                        self.todos_changed();
-                        self.say("Smooth U", label("已添加本机待办", "To-do added"));
-                    }
-                    Err(e) => self.say("Smooth U", e),
+            Choice::Confirm => match self.st.confirm_proposal(key) {
+                Ok(seed) => {
+                    self.set_field(None);
+                    return self.xyos_action(super::Action::Plan(Field::PlanTitle, Box::new(seed)));
                 }
-            }
+                Err(e) => self.say("XYOS", e),
+            },
             Choice::Event | Choice::Todo | Choice::Banner => {
                 if choice == Choice::Banner {
                     self.st.finish_toast(id);
@@ -298,7 +287,7 @@ pub fn row(ui: &mut Ui, mut r: Rect, p: &Proposal, compact: bool) {
 
 pub fn review(ui: &mut Ui, mut area: Rect) {
     let Some((key, event)) = ui.st.suggestions.review else { return };
-    let header = if event { label("核对本机日程", "Review local event") } else { label("核对本机待办", "Review local task") };
+    let header = if event { label("核对逍遥日程", "Review XYOS event") } else { label("核对逍遥待办", "Review XYOS task") };
     let mut top = area.cut_top(22.);
     if let Some(note) = ui.st.proposal(key).and_then(|p| ui.st.notes.iter().find(|n| n.id == p.id)) {
         ui.right(&note.app, top.cut_right(150.), 12., 400, ui.c.dim);
@@ -318,7 +307,7 @@ pub fn review(ui: &mut Ui, mut area: Rect) {
         ui.text(label("仅在确认后添加，原通知保留。", "Only saved after confirmation."), area.cut_top(29.), 12., 400, ui.c.dim);
     }
     let mut buttons = area.cut_top(33.);
-    ui.button(buttons.cut_right(105.).center(100., 28.), None, label("确认添加", "Confirm"), Kind::Primary, Act::Suggest(key, Choice::Confirm));
+    ui.button(buttons.cut_right(105.).center(100., 28.), None, label("逍遥预览", "Review"), Kind::Primary, Act::Suggest(key, Choice::Confirm));
     ui.button(buttons.cut_right(74.).center(70., 28.), None, label("取消", "Cancel"), Kind::Quiet, Act::Suggest(key, Choice::Cancel));
     if event {
         let hint = match parse_stamp(ui.st.draft(Field::PlanAt).trim()) {
@@ -386,10 +375,12 @@ mod tests {
         assert!(st.begin_review(k, false));
         assert!(st.own.is_empty() && st.todos.is_empty());
         st.drafts.insert(Field::PlanTitle, TextBox::new("核对安排"));
-        assert_eq!(st.confirm_proposal(k), Ok(false));
+        let seed = st.confirm_proposal(k).unwrap();
+        assert_eq!(seed["kind"], "todo");
+        assert_eq!(seed["text"], "核对安排");
+        assert!(st.todos.is_empty());
+        st.clear_review();
         assert!(st.confirm_proposal(k).is_err());
-        assert_eq!(st.todos.len(), 1);
-        assert_eq!(st.todos[0].text, "核对安排");
         assert_eq!(st.notes.len(), 1);
         assert!(st.own.is_empty());
     }
@@ -453,9 +444,11 @@ mod tests {
         assert!(st.own.is_empty());
         let k = st.suggestions.items[0].key;
         assert!(st.begin_review(k, true));
-        assert_eq!(st.confirm_proposal(k), Ok(true));
-        assert_eq!(st.own.len(), 1);
-        st.suggestions = Suggestions::default();
+        let seed = st.confirm_proposal(k).unwrap();
+        assert_eq!(seed["kind"], "event");
+        assert_eq!(seed["time"], "14:00");
+        assert!(st.own.is_empty());
+        st.hide_proposal(k);
         st.rescan_suggestions();
         assert!(st.suggestions.items.is_empty());
         st.own.clear();
