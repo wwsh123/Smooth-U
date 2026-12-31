@@ -1009,6 +1009,9 @@ pub struct Home {
     pub notifications: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
+    pub oclock: bool,
+    pub work_minutes: i64,
+    pub rest_minutes: i64,
     /// The break that starts by itself afterwards; 0 for none.
     pub break_minutes: i64,
     /// Minutes on the two buttons for a timer.
@@ -1412,6 +1415,9 @@ impl Default for Home {
             notifications: true,
             calendar: true,
             focus_minutes: 25,
+            oclock: false,
+            work_minutes: 40,
+            rest_minutes: 5,
             break_minutes: 0,
             timers: [5, 15],
             remind_minutes: 0,
@@ -1694,6 +1700,8 @@ impl Config {
         if self.alerts.seconds != 0 {
             self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         }
+        self.home.work_minutes = self.home.work_minutes.clamp(10, 180);
+        self.home.rest_minutes = self.home.rest_minutes.clamp(1, 30);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
         self.home.break_minutes = self.home.break_minutes.clamp(0, 60);
         self.home.remind_minutes = self.home.remind_minutes.clamp(0, 24 * 60);

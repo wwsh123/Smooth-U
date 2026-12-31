@@ -138,6 +138,7 @@ pub enum Tick {
     Weather,
     Calendars,
     Xyos,
+    Oclock,
     Github,
     Limits,
     Agents,
@@ -311,6 +312,7 @@ pub struct App {
     pub run: Run,
     pub link: Link,
     pub archive: crate::xyos::corpus::Archive,
+    pub breaks: crate::oclock::Controller,
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
@@ -544,6 +546,7 @@ impl App {
             motion: Motion::default(),
             run,
             archive: Default::default(),
+            breaks: Default::default(),
             link,
             rx,
             host,
@@ -653,6 +656,7 @@ impl App {
         }
         crate::clips::sweep(&a.st.stash);
         a.corpus_read("");
+        a.oclock_setup();
         a.look();
         a.windows();
         a.verify_logon = a.st.cfg.look.glass == Glass::Live && (run.logon || crate::install::normal_logon());
@@ -982,6 +986,7 @@ impl App {
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::Xyos => self.xyos_refresh(),
+            Tick::Oclock => self.oclock_tick(self.visible),
             Tick::Chat => self.chat_due(),
             Tick::Arrange => self.preview_frame(),
             Tick::StartGroup => self.arm_start_group(),
@@ -1329,6 +1334,7 @@ impl App {
                 }
             }
             Ev::Shell(code, h) => self.shell(code, h),
+            Ev::Oclock(c) => self.oclock_action(c),
             Ev::Clipboard => {
                 if self.st.cfg.feeds.clipboard {
                     let _ = self.to.clips.send(());
@@ -2087,6 +2093,7 @@ impl App {
             }
             Msg::Xyos(reply) => self.xyos_reply(reply),
             Msg::Corpus(reply) => self.corpus_reply(reply),
+            Msg::Oclock(reply) => self.oclock_reply(reply),
             Msg::Events(_, v) => {
                 st.events = v;
                 self.dirty |= topic::AGENDA;
@@ -3985,6 +3992,9 @@ impl App {
         if was == now {
             return;
         }
+        if was.home.oclock != now.home.oclock || was.home.xyos != now.home.xyos {
+            self.oclock_setup();
+        }
         if crate::xyos::corpus::enabled(&was) != crate::xyos::corpus::enabled(&now) || was.feeds.remember != now.feeds.remember || was.feeds.forget_days != now.feeds.forget_days {
             self.corpus_reset();
         }
@@ -4254,6 +4264,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.oclock_stop();
         self.archive.finish();
         self.stop_tray_hover();
         jobs::stop_glass();

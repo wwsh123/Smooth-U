@@ -67,6 +67,7 @@ pub enum Ev {
     /// The shell hook: code and window.
     Shell(u32, isize),
     Clipboard,
+    Oclock(crate::oclock::Command),
     Settings(u32),
     Display,
     /// A drive was plugged in or pulled out.
@@ -336,6 +337,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 // This is what gives the window the keyboard.
                 return DefWindowProcW(h, m, w, l);
             }
+            WM_HOTKEY if w.0 == crate::oclock::HOTKEY as usize => push(Ev::Oclock(crate::oclock::Command::Status)),
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
             WM_SETTINGCHANGE => {
                 LINES.set(None);
@@ -413,6 +415,20 @@ pub fn register() -> Result<()> {
 }
 
 /// Instances with different data are different programs.
+pub fn oclock_live(host: isize, state: usize) {
+    unsafe {
+        let name = w!("SmoothU.Oclock.Active");
+        if state == 0 {
+            let _ = RemovePropW(hwnd(host), name);
+        } else {
+            let _ = SetPropW(hwnd(host), name, Some(HANDLE(state as _)));
+        }
+    }
+}
+pub fn oclock_status() -> usize {
+    unsafe { FindWindowW(HOST, &home()).map_or(0, |h| GetPropW(h, w!("SmoothU.Oclock.Active")).0 as usize) }
+}
+
 fn home() -> HSTRING {
     smooth_platform::util::data_dir().as_os_str().into()
 }

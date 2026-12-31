@@ -1,6 +1,17 @@
 //! Optional XYOS adapter. No connection at startup and no shadow copy of the task database.
 pub mod corpus;
 mod offline;
+pub(crate) use offline::diary_paths;
+
+// Same read contract and offline grants as Home. Discard all titles on the worker.
+pub(crate) fn break_timeline(cancel: &AtomicBool) -> Option<crate::oclock::Timeline> {
+    let response = send(&util::data_dir(), json!({"v":1,"op":"read"}), cancel, false)?;
+    if response["ok"] != true || cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let s = Snapshot::parse(&response, Date::of(util::local_now()))?;
+    Some(crate::oclock::Timeline { running: s.tasks.iter().any(|t| t.kind == "running"), blocks: s.blocks.iter().map(|b| (b.start, b.end)).collect() })
+}
 pub mod suggestions;
 use crate::app::{App, Tick};
 use crate::jobs::Msg;

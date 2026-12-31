@@ -67,12 +67,22 @@ pub fn run(args: &[String]) -> Result<()> {
                 if has("light") { [0xfffaef, 0x3d3d3d, 0x903909, 0xfff5e3, 0x1c5e75] } else { [0x000000, 0xffffff, 0xd6b4fd, 0x2b2b2b, 0x8080ff] }.map(rgb);
             st.contrast = Some(Contrast { window, text, highlight, highlight_text, link });
         }
+        if st.cfg.home.oclock {
+            st.rest.left = st.cfg.home.work_minutes as u32 * 60 - 367;
+            st.rest.worked = 367;
+        }
         st.colour(st.pal.dark, st.accent);
         if !st.cfg.status.names_keyboard(&[1, 2]) {
             st.keyboard = Default::default();
         }
         gfx.shared.set_family(&st.cfg.look.font);
         let name = args.first().map_or("bar", |s| s.as_str());
+        if matches!(name, "rest" | "rest-warning" | "rest-done") {
+            let (w, h, bgra) = crate::oclock::preview(&gfx, name, scale)?;
+            let out = args.get(1).map_or("rest.png", String::as_str);
+            os::image::save_png(std::path::Path::new(out), &Pixels { w, h, bgra })?;
+            return Ok(());
+        }
         if name == "menu-fonts" {
             st.fonts = gfx.shared.families();
         }

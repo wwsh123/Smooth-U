@@ -45,6 +45,7 @@ pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
 pub enum Msg {
     Xyos(crate::xyos::Reply),
     Corpus(crate::xyos::corpus::Reply),
+    Oclock(crate::oclock::Reply),
     GlassFrame(Vec<GlassPiece>),
     /// What is pinned in the Start menu of Windows, if it tells.
     StartPins(Option<Vec<smooth_core::tasks::Shortcut>>),

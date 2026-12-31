@@ -53,6 +53,7 @@ fn weeks(st: &State) -> usize {
 struct Parts {
     media: bool,
     timer: bool,
+    rest: bool,
     /// How tall the list under the tabs is.
     list: Option<f32>,
     events: usize,
@@ -62,6 +63,9 @@ impl Parts {
         let mut y = PAD + 50.0 + 12.0;
         if self.media {
             y += 116.0 + 10.0;
+        }
+        if self.rest {
+            y += 54.0;
         }
         if self.timer {
             y += 52.0 + 10.0;
@@ -80,7 +84,10 @@ impl Parts {
 /// list gets shorter. What is above the calendar leaves only for the whole month, and is back when that is closed.
 fn parts(st: &State, ctx: Ctx) -> Parts {
     let (h, room) = (&st.cfg.home, crate::layout::room(st, ctx));
-    let mut p = Parts { media: h.media && st.track.is_some(), timer: h.timer, list: tab(st).map(|_| SHORT), events: 1 };
+    let mut p = Parts { media: h.media && st.track.is_some(), timer: h.timer, rest: h.oclock, list: tab(st).map(|_| SHORT), events: 1 };
+    if p.height(st, weeks(st)) > room {
+        p.rest = false;
+    }
     if h.calendar && st.month {
         // As for the longest month, so that nothing comes and goes from one to the next.
         let leaving: [fn(&mut Parts); 3] = [|p| p.list = None, |p| p.timer = false, |p| p.media = false];
@@ -166,6 +173,10 @@ pub fn draw(ui: &mut Ui) {
     }
     if parts.timer {
         timer(ui, a.cut_top(52.0));
+        a.cut_top(10.0);
+    }
+    if parts.rest {
+        crate::oclock::home(ui, a.cut_top(44.0));
         a.cut_top(10.0);
     }
     if let (Some(on), Some(height)) = (tab(st), parts.list) {

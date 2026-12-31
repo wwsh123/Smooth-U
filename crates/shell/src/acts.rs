@@ -372,6 +372,7 @@ impl App {
                 let _ = self.to.media.send(c);
             }
             Act::Timer(s) => self.timer(Timer::new(s, false)),
+            Act::Oclock(c) => self.oclock_action(c),
             Act::Focus => self.timer(Timer::new(self.st.cfg.home.focus_minutes * 60, true)),
             Act::Stopwatch => self.timer(Timer::up(Duration::ZERO)),
             Act::TimerPause => {

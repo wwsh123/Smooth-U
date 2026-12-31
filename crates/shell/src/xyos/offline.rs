@@ -209,6 +209,13 @@ fn save(binding: &Binding, day: Date, text: &str) -> Option<()> {
     result.ok()
 }
 
+/// Only the trusted paired vault supplies a diary integration, never notification or clipboard input.
+pub(crate) fn diary_paths(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let root = Binding::load(dir)?.root;
+    let file = inside(&root, "脚本/xy/integrations/diary_store.cjs")?;
+    file.is_file().then_some((root, file))
+}
+
 /// The optional clipboard writer is limited to this one existing vault file, independent of the task DB.
 pub(super) fn corpus_file(dir: &Path) -> Option<PathBuf> {
     let path = inside(&Binding::load(dir)?.root, "corpus.db")?;

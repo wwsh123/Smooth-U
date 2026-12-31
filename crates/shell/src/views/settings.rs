@@ -606,6 +606,9 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.notifications",
             "home.calendar",
             "home.focus_minutes",
+            "home.oclock",
+            "home.work_minutes",
+            "home.rest_minutes",
             "home.break_minutes",
             "home.timers",
             "home.remind_minutes",
@@ -1260,6 +1263,16 @@ fn home(l: &mut List) {
     l.pick(tr("Quick timers"), tr("Minutes"), picks!(cfg.home.timers, home.timers; "3 · 10" => [3, 10], "5 · 15" => [5, 15], "10 · 30" => [10, 30], "20 · 60" => [20, 60]));
     l.pick(tr("Focus"), tr("Minutes"), picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
     l.pick(tr("Break after focus"), tr("Starts by itself"), picks!(cfg.home.break_minutes, home.break_minutes; tr("Off") => 0, "5" => 5, "10" => 10, "15" => 15));
+    use crate::xyos::label;
+    l.section(label("动态休息 · oclock", "Adaptive breaks · oclock"));
+    l.toggle(
+        label("多屏休息遮罩", "Break on all screens"),
+        label("按日程、专注和空闲调整，演示时暂缓", "Adapts to events, focus and idle time. Waits during presentations."),
+        cfg.home.oclock,
+        |c| c.home.oclock ^= true,
+    );
+    l.pick(label("工作基准", "Work baseline"), tr("Minutes"), picks!(cfg.home.work_minutes, home.work_minutes; "25"=>25,"40"=>40,"50"=>50,"60"=>60));
+    l.pick(label("休息基准", "Break baseline"), tr("Minutes"), picks!(cfg.home.rest_minutes, home.rest_minutes; "3"=>3,"5"=>5,"10"=>10,"15"=>15));
     l.section(tr("Calendar"));
     l.pick(tr("Remind before events"), tr("Minutes"), picks!(cfg.home.remind_minutes, home.remind_minutes; tr("Off") => 0, "5" => 5, "10" => 10, "15" => 15, "30" => 30, "60" => 60));
 }

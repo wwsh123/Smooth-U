@@ -330,6 +330,7 @@ pub enum Act {
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
+    Oclock(crate::oclock::Command),
     TimerPause,
     TimerStop,
     Stopwatch,
@@ -804,6 +805,7 @@ pub struct State {
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    pub rest: crate::oclock::Clock,
 
     // The interface itself.
     pub tab: Tab,
@@ -1014,6 +1016,7 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             timer: None,
+            rest: Default::default(),
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
