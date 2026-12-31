@@ -703,8 +703,15 @@ mod tests {
     #[test]
     fn what_is_clicked_stays_longer_than_what_is_read() {
         let sh = shared();
-        let (mut ctx, mut st) = screen(1000.0, 900.0);
+        let (mut ctx, mut st) = screen(1920.0, 900.0);
         spread(&mut st);
+        // Leave room for four apps and the overflow button. The clock and meter widths can vary.
+        ctx.apps = 4;
+        let row: f32 = st.islands_on(ctx.monitor).map(|i| bar::size(&st, &sh, ctx, i).0 + GAP).sum();
+        ctx.w = row - GAP + 2.0 * st.cfg.bar.distance;
+        let fits = islands(&st, &sh, &mut ctx, None);
+        assert!(fits.iter().any(|(i, _)| *i == Island::Cpu), "{fits:?}");
+        ctx.w -= 1.0;
         let v = islands(&st, &sh, &mut ctx, None);
         let on = |i| v.iter().any(|x| x.0 == i);
         assert!(on(Island::ShowDesktop) && !on(Island::Cpu), "{v:?}");
