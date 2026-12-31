@@ -465,17 +465,14 @@ fn battery_dial(f: &mut Flow, b: &smooth_platform::power::Battery, number: bool)
         ui.p.ring(r.cx(), r.cy(), (DIAL - 2.4) / 2.0, 2.4, value, fill, empty);
         if b.plugged {
             let bolt = if b.charging { c.good } else { c.accent };
-            let size = if number { 1.0 } else { 1.6 };
-            let at = r.center(9.0 * size, 11.0 * size).offset(0.0, if number { -7.0 } else { 0.0 });
+            // Paint the bolt behind the digits. Plugging in must not move or shrink the number.
+            let (size, ink) = if number { (2.0, bolt.alpha(if c.dark { 0.40 } else { 0.50 })) } else { (1.6, bolt) };
+            let at = r.center(9.0 * size, 11.0 * size);
             let path = [(4.5, 0.0), (8.5, 0.0), (5.3, 4.3), (9.0, 4.3), (1.7, 11.0), (3.7, 6.0), (0.0, 6.0)];
-            ui.p.contours(&[path.map(|(x, y)| (x * size, y * size)).to_vec()], at, bolt);
+            ui.p.contours(&[path.map(|(x, y)| (x * size, y * size)).to_vec()], at, ink);
         }
         if number {
-            if b.plugged {
-                readout(ui, r.offset(0.0, 4.5), Some(value), 13.5, 21.0);
-            } else {
-                readout(ui, r, Some(value), 15.0, 24.0);
-            }
+            readout(ui, r, Some(value), 15.0, 24.0);
         }
     });
 }
