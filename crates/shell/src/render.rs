@@ -144,6 +144,36 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-rings" | "bar-rings-max" => {
+            use smooth_core::config::{Count, Detail, DiskShows, Meters, Percentage};
+            let max = name == "bar-rings-max";
+            st.cfg.bar.order.clear();
+            st.cfg.bar.left = vec![Island::Cpu, Island::Memory, Island::Network, Island::Ai];
+            st.cfg.bar.right = vec![Island::Status];
+            st.cfg.bar.meters = Meters::Compact;
+            st.cfg.status.battery_percent = Percentage::Always;
+            st.battery.as_mut()?.percent = if max { 100 } else { 77 };
+            st.stats.cpu = if max { 1.0 } else { 0.48 };
+            st.stats.mem_total = 100 << 30;
+            st.stats.mem_used = if max { 0 } else { 78 << 30 };
+            st.stats.up = 8.0 * 1024.0;
+            st.stats.down = 83.0 * 1024.0;
+            st.cfg.ai.detail = Detail::Numbers;
+            st.cfg.ai.count = Count::Left;
+            st.cfg.ai.both = max;
+            st.accounts.truncate(1);
+            let plan = st.accounts.first_mut()?;
+            plan.windows[0].used = if max { 100.0 } else { 29.0 };
+            plan.windows[1].used = 0.0;
+            st.cfg.ai.accounts = [(plan.id.clone(), Showing::Bar)].into_iter().collect();
+            if max {
+                st.cfg.bar.left.extend([Island::Gpu, Island::Disk]);
+                st.cfg.bar.disk = DiskShows::Activity;
+            } else {
+                plan.windows.truncate(1);
+            }
+            return Some(vec![]);
+        }
         "bar-squares" => {
             st.cfg.bar.start_button = StartButton::Squares;
             return Some(vec![]);

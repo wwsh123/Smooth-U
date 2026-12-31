@@ -530,6 +530,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.left",
             "bar.right",
             "bar.meters",
+            "bar.percent_rings",
             "bar.disk",
             "bar.drive",
             "bar.adapter",
@@ -1053,6 +1054,12 @@ fn islands(l: &mut List) {
             picks!(cfg.bar.meters, bar.meters; tr("Full") => Meters::Full, tr("Compact") => Meters::Compact, tr("Only the number") => Meters::Number),
         );
     }
+    let (label, hint) = if smooth_core::i18n::chinese() {
+        ("环内显示百分比", "适用于性能指标、AI 额度和电池电量")
+    } else {
+        ("Percentages inside rings", "Performance meters, AI limits and battery level")
+    };
+    l.toggle(label, hint, cfg.bar.percent_rings, |c| c.bar.percent_rings ^= true);
     l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
     l.toggle(tr("An arrow for the other tray icons"), tr("Opens them next to the bar instead of in quick settings"), cfg.bar.tray_arrow, |c| {
         c.bar.tray_arrow ^= true;

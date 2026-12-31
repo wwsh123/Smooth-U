@@ -354,6 +354,27 @@ fn gauge(f: &mut Flow, v: f32, glyph: char) {
         sign(ui, glyph, r, 10.0, c.dim);
     });
 }
+/// Reserve the same space from 0% through 100%, including on upright bars.
+const DIAL: f32 = 34.0;
+const DIAL_EDGE: f32 = (H - DIAL) / 2.0;
+fn percent_ring(f: &mut Flow, value: Option<f32>, fill: Color, track: Color) {
+    f.add(DIAL, |ui, r| {
+        let label = value.map_or_else(|| "–".to_owned(), percent);
+        let width = ui.p.measure(&label, 12.0, 600).max(1.0);
+        // Keep the text clear of the inner arc even with localized percent signs.
+        let size = (12.0 * ((DIAL - 9.0) / width).min(1.0) * 4.0).floor() / 4.0;
+        ui.p.ring(r.cx(), r.cy(), (DIAL - 2.4) / 2.0, 2.4, value.unwrap_or_default(), fill, track);
+        ui.center(&label, r, size, 600, ui.c.text);
+    });
+}
+fn meter_ring(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>) {
+    let c = f.c;
+    if form != Meters::Number {
+        f.add(16.0, |ui, r| sign(ui, glyph, r, 14.0, c.dim));
+        f.step(4.0);
+    }
+    percent_ring(f, load, load_color(&c, load.unwrap_or_default()), c.track);
+}
 /// The last `n` loads.
 pub fn curve(ui: &Ui, r: Rect, loads: &std::collections::VecDeque<f32>, n: usize, width: f32) {
     let last = loads.back().copied().unwrap_or(0.0);
@@ -594,28 +615,41 @@ fn short(f: &mut Flow, form: Meters, glyph: char, v: f32, says: &str, like: &str
     f.sized(says, like, 13.0, 600, c.text);
 }
 /// How much of some memory is taken.
-fn filled(f: &mut Flow, form: Meters, glyph: char, used: u64, total: u64) {
+fn filled(f: &mut Flow, form: Meters, rings: bool, glyph: char, used: u64, total: u64) {
     let (c, v) = (f.c, part(used, total));
-    if form != Meters::Full {
+    if rings {
+        meter_ring(f, form, glyph, Some(v));
+    } else if form != Meters::Full {
         return short(f, form, glyph, v, &percent(v), &percent(1.0));
+    } else {
+        gauge(f, v, glyph);
+        f.gap(8.0);
+        f.sized(&percent(v), &percent(1.0), 13.0, 600, c.text);
     }
-    gauge(f, v, glyph);
-    f.gap(8.0);
-    f.sized(&percent(v), &percent(1.0), 13.0, 600, c.text);
+    if form != Meters::Full {
+        return;
+    }
     f.gap(6.0);
     // As wide as with a digit after the point, which is not always there.
     const GB: u64 = 1 << 30;
     f.sized(&bytes(used), &bytes(total / GB * GB + GB * 4 / 5), 12.5, 400, c.dim);
 }
 /// How hard something works, now and lately. `None`: nobody knows.
-fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std::collections::VecDeque<f32>) {
-    let (c, says) = (f.c, load.map_or("–".into(), percent));
-    if form != Meters::Full {
-        return short(f, form, glyph, load.unwrap_or(0.0), &says, &percent(1.0));
+fn busy(f: &mut Flow, form: Meters, rings: bool, glyph: char, load: Option<f32>, lately: &std::collections::VecDeque<f32>) {
+    if rings {
+        meter_ring(f, form, glyph, load);
+    } else {
+        let (c, says) = (f.c, load.map_or("–".into(), percent));
+        if form != Meters::Full {
+            return short(f, form, glyph, load.unwrap_or(0.0), &says, &percent(1.0));
+        }
+        f.add(17.0, |ui, r| sign(ui, glyph, r, 15.0, c.dim));
+        f.gap(7.0);
+        f.sized(&says, &percent(1.0), 13.0, 600, c.text);
     }
-    f.add(17.0, |ui, r| sign(ui, glyph, r, 15.0, c.dim));
-    f.gap(7.0);
-    f.sized(&says, &percent(1.0), 13.0, 600, c.text);
+    if form != Meters::Full {
+        return;
+    }
     f.gap(8.0);
     f.add(52.0, |ui, r| curve(ui, rect(r.x, 11.0, r.w, r.h - 22.0), lately, 30, 1.6));
 }
@@ -719,7 +753,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
                                 };
                                 if number {
                                     f.step(3.0);
-                                    f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
+                                    if st.cfg.bar.percent_rings {
+                                        percent_ring(f, Some(b.percent as f32 / 100.0), battery_color(b, &c, c.accent), c.track);
+                                    } else {
+                                        f.sized(&smooth_core::i18n::percent(b.percent), &percent(1.0), if f.down { 11.0 } else { 12.5 }, 400, c.dim);
+                                    }
                                 }
                             }
                             _ => {}
@@ -802,8 +840,18 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
         true => st.cfg.bar.meters,
         false => Meters::Full,
     };
+    let rings = st.cfg.bar.percent_rings
+        && match i {
+            Island::Cpu | Island::Memory => true,
+            Island::Gpu => !matches!(gpu(st), (Some(Gpu { celsius: Some(_), .. }), GpuShows::Temperature)),
+            Island::Disk => st.cfg.bar.disk == DiskShows::Activity,
+            _ => false,
+        };
     // A ring is as far from the round end as from the edges.
     let (before, after) = match form {
+        Meters::Number if rings => (DIAL_EDGE, DIAL_EDGE),
+        Meters::Compact if rings => (10.0, DIAL_EDGE),
+        Meters::Full if rings && i == Island::Disk => (12.0, DIAL_EDGE),
         _ if f.down => (8.0, 9.0),
         Meters::Full => (10.0, 14.0),
         Meters::Compact if i != Island::Network => (8.0, 11.0),
@@ -811,10 +859,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
     };
     f.gap(before);
     match i {
-        Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
-        Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
+        Island::Memory => filled(f, form, rings, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
+        Island::Cpu => busy(f, form, rings, g::CPU, Some(st.stats.cpu), &st.cpu),
         Island::Gpu => match gpu(st) {
-            (Some(g), GpuShows::Memory) => filled(f, form, CARD, g.used, g.total),
+            (Some(g), GpuShows::Memory) => filled(f, form, rings, CARD, g.used, g.total),
             (Some(Gpu { celsius: Some(t), .. }), GpuShows::Temperature) => {
                 if form != Meters::Number {
                     f.gap(12.0 - before);
@@ -823,13 +871,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
                 }
                 f.sized(&temperature(st, *t), &temperature(st, 88.0), 13.0, 600, c.text);
             }
-            (g, _) => busy(f, form, CARD, g.map(|g| g.load), st.gpu.of(g.map_or(0, |g| g.id))),
+            (g, _) => busy(f, form, rings, CARD, g.map(|g| g.load), st.gpu.of(g.map_or(0, |g| g.id))),
         },
         Island::Disk => {
             let d = disk(st).unwrap_or_default();
             let v = if d.total > 0 { 1.0 - part(d.free, d.total) } else { 0.0 };
             match st.cfg.bar.disk {
                 DiskShows::Free if form != Meters::Full => short(f, form, g::DISK, v, &bytes(d.free), ""),
+                DiskShows::Activity if rings => meter_ring(f, form, g::DISK, Some(d.busy)),
                 DiskShows::Activity if form != Meters::Full => short(f, form, g::DISK, d.busy, &percent(d.busy), &percent(1.0)),
                 DiskShows::Free => {
                     gauge(f, v, g::DISK);
@@ -885,6 +934,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
             // Small things, quiet until a limit is nearly used up. The rest is a click away.
             let quiet = matches!(cfg.detail, Detail::Rings | Detail::Apart);
             let marks = matches!(cfg.detail, Detail::Apart | Detail::Marks);
+            let inside = st.cfg.bar.percent_rings && !quiet;
             // The rings, their lines, and the mark in them.
             let (size, width, mark) = match (marks, cfg.both) {
                 (true, true) => (29.0, 2.2, 11.0),
@@ -914,35 +964,47 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
                 let ringed = !windows.is_empty();
                 match i {
                     0 if quiet && ringed => f.x = edge,
+                    0 if inside && ringed && !marks && (cfg.detail != Detail::Names || f.down) => f.x = DIAL_EDGE,
                     0 => f.gap(if f.down { 3.0 } else { 0.0 }),
                     _ => f.gap(if quiet && ringed { 8.0 } else { 12.0 }),
                 }
-                let mark = if ringed { mark } else { 16.0 };
-                if ringed || marks {
-                    f.add(if ringed { size } else { mark }, |ui, r| {
-                        limit_rings(ui, r, windows, (size - width) / 2.0, width, if quiet { c.dim } else { c.accent });
+                let separate = ringed && !inside;
+                let mark = if separate { mark } else { 16.0 };
+                if separate || marks {
+                    f.add(if separate { size } else { mark }, |ui, r| {
+                        if separate {
+                            limit_rings(ui, r, windows, (size - width) / 2.0, width, if quiet { c.dim } else { c.accent });
+                        }
                         if let Some(p) = p.filter(|_| marks) {
                             super::marks::draw(ui.p, &p.maker, r.center(mark, mark), c.text);
                         }
                     });
                 }
                 let Some(p) = p.filter(|_| !(quiet && ringed)) else { continue };
-                f.step(if ringed || marks { 7.0 } else { 0.0 });
+                if separate || marks {
+                    f.step(7.0);
+                }
                 if cfg.detail == Detail::Names && !f.down {
                     f.text(&p.name, 12.5, 400, c.dim);
                     f.gap(5.0);
                 }
                 for (i, w) in windows.iter().enumerate() {
-                    f.step(if i > 0 { 6.0 } else { 0.0 });
-                    // A limit changes every few minutes, not all the time like a load, so no room is kept for more digits.
-                    f.sized(&percent(cfg.shown(w.used / 100.0)), "", 13.0, 600, if i > 0 { c.dim } else { c.text });
+                    if i > 0 {
+                        f.step(6.0);
+                    }
+                    let used = w.used / 100.0;
+                    if inside {
+                        percent_ring(f, Some(cfg.shown(used)), load_color(&c, used), load_track(&c, used));
+                    } else {
+                        f.sized(&percent(cfg.shown(used)), "", 13.0, 600, if i > 0 { c.dim } else { c.text });
+                    }
                 }
                 if let Some(b) = p.balance.as_ref().filter(|_| !ringed) {
                     f.text(&b.text(), 13.0, 600, if b.amount > 0.0 { c.text } else { c.bad });
                 }
             }
-            if quiet && all.last().is_some_and(|x| !x.1.is_empty()) {
-                f.x += edge;
+            if (quiet || inside) && all.last().is_some_and(|x| !x.1.is_empty()) {
+                f.gap(if quiet { edge } else { DIAL_EDGE });
                 return;
             }
         }
@@ -1880,6 +1942,99 @@ mod tests {
         let wide = size(&st, &sh, ctx, Island::Apps).0;
         st.cfg.bar.recycle_bin = false;
         assert_eq!(wide - size(&st, &sh, ctx, Island::Apps).0, SLOT);
+    }
+
+    #[test]
+    fn percent_rings_are_stable_and_leave_other_units_alone() {
+        use super::*;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let old = smooth_core::config::Config::parse("[bar]\nmeters = 'compact'");
+        assert!(old.bar.percent_rings && old.bar.meters == Meters::Compact);
+        let mut st = State::new(old, plain());
+        st.stats.gpus = vec![Gpu { celsius: Some(52.0), total: 100, ..Default::default() }];
+        st.stats.mem_total = 100;
+        st.stats.disks = vec![Disk { letter: 'C', total: 4096, free: 1024, ..Default::default() }];
+        st.stats.up = 1024.0;
+        st.stats.down = 1048576.0;
+        let measure = |st: &State, i| size(st, &sh, ctx, i);
+        for edge in [Edge::Bottom, Edge::Left] {
+            st.cfg.bar.edge = edge;
+            for form in [Meters::Full, Meters::Compact, Meters::Number] {
+                st.cfg.bar.meters = form;
+                st.cfg.bar.disk = DiskShows::Free;
+                st.cfg.bar.gpu = GpuShows::Temperature;
+                let units = |st: &State| [Island::Network, Island::Disk, Island::Gpu].map(|i| measure(st, i));
+                st.cfg.bar.percent_rings = false;
+                let before = units(&st);
+                st.cfg.bar.percent_rings = true;
+                assert_eq!(before, units(&st));
+            }
+            st.cfg.bar.meters = Meters::Compact;
+            st.cfg.bar.disk = DiskShows::Activity;
+            for gpu in [GpuShows::Memory, GpuShows::Load] {
+                st.cfg.bar.gpu = gpu;
+                let meters = |st: &State| [Island::Cpu, Island::Memory, Island::Gpu, Island::Disk].map(|i| measure(st, i));
+                let base = meters(&st);
+                for n in [0, 1, 50, 99, 100] {
+                    st.stats.cpu = n as f32 / 100.0;
+                    st.stats.mem_used = n;
+                    st.stats.gpus[0].load = st.stats.cpu;
+                    st.stats.gpus[0].used = n;
+                    st.stats.disks[0].busy = st.stats.cpu;
+                    assert_eq!(meters(&st), base);
+                }
+                st.cfg.bar.percent_rings = false;
+                assert_ne!(meters(&st)[0], base[0]);
+                st.cfg.bar.percent_rings = true;
+            }
+        }
+    }
+
+    #[test]
+    fn quota_rings_and_battery_follow_the_selected_visibility() {
+        use super::*;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        let quota = |st: &State| size(st, &sh, ctx, Island::Ai);
+        let window = |length, used| Window { length, used, ..Default::default() };
+        st.accounts = vec![Plan { id: "demo".into(), windows: vec![window(18000, 0.0), window(604800, 100.0)], ..Default::default() }];
+        st.cfg.ai.accounts.insert("demo".into(), Showing::Bar);
+        st.cfg.ai.detail = Detail::Numbers;
+        for edge in [Edge::Bottom, Edge::Left] {
+            st.cfg.bar.edge = edge;
+            for count in [Count::Left, Count::Used] {
+                st.cfg.ai.count = count;
+                st.cfg.ai.both = false;
+                assert_eq!(quota(&st), (H, H));
+                st.cfg.ai.both = true;
+                let (w, h) = quota(&st);
+                assert!(w.max(h) >= 2.0 * DIAL && w.min(h) == H);
+            }
+        }
+        st.cfg.bar.edge = Edge::Bottom;
+        for detail in [Detail::Rings, Detail::Apart] {
+            st.cfg.ai.detail = detail;
+            st.cfg.bar.percent_rings = false;
+            let quiet = quota(&st);
+            st.cfg.bar.percent_rings = true;
+            assert_eq!(quiet, quota(&st));
+        }
+        let battery = |st: &State| size(st, &sh, ctx, Island::Status).0;
+        st.battery = Some(smooth_platform::power::Battery { percent: 77, plugged: false, charging: false, saver: false, minutes: None });
+        st.cfg.status.battery_percent = Percentage::Never;
+        let hidden = battery(&st);
+        st.cfg.status.battery_percent = Percentage::Low;
+        assert_eq!(battery(&st), hidden);
+        st.battery.as_mut().unwrap().percent = 5;
+        let visible = battery(&st);
+        assert!(visible >= hidden + DIAL);
+        st.battery.as_mut().unwrap().plugged = true;
+        assert_eq!(battery(&st), hidden);
+        st.cfg.status.battery_percent = Percentage::Always;
+        st.battery.as_mut().unwrap().percent = 100;
+        assert_eq!(battery(&st), visible);
     }
 
     #[test]
