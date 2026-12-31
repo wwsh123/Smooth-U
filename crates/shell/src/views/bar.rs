@@ -149,7 +149,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
             Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             Island::ShowDesktop => Some(s.label.clone()),
             // What was left out, and which number it is.
-            i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
+            i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full || st.cfg.bar.temperatures != Showing::Hidden) => Some(format!("{} · {}", s.label, s.detail)),
             Island::ScreenTime | Island::Github if upright => Some([s.label.as_str(), &s.detail].join(" · ").trim_end_matches(" · ").into()),
             Island::Pill if st.pill(ctx.monitor) != Pill::Idle => None,
             Island::Pill if st.cfg.pill.at_rest == AtRest::Dot => Some(s.label.clone()),
@@ -197,9 +197,27 @@ pub fn offered(st: &State) -> Option<u64> {
 /// What an island says, in words.
 fn detail(st: &State, i: Island, monitor: isize) -> String {
     let s = &st.stats;
+    let with_temp = |value: String, t: Option<f32>| {
+        if st.cfg.bar.temperatures == Showing::Hidden {
+            value
+        } else {
+            value + comma() + &t.map_or_else(|| format!("{} –", tr("Temperature")), |v| temperature(st, v))
+        }
+    };
     match i {
-        Island::Memory if s.mem_total > 0 => percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used),
-        Island::Cpu => percent(s.cpu),
+        Island::Memory if s.mem_total > 0 => with_temp(percent(part(s.mem_used, s.mem_total)) + comma() + &bytes(s.mem_used), s.temperatures.memory),
+        Island::Cpu => with_temp(percent(s.cpu), s.temperatures.cpu),
+        Island::Disk if st.cfg.bar.temperatures != Showing::Hidden && !s.temperatures.drives.is_empty() => s
+            .temperatures
+            .drives
+            .iter()
+            .map(|d| {
+                let letters = d.letters.iter().map(|l| format!("{l}:")).collect::<Vec<_>>().join("/");
+                let t = d.celsius.map_or_else(|| "–".to_owned(), |v| temperature(st, f32::from(v)));
+                format!("{letters} {t}")
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
         Island::Gpu => match gpu(st) {
             (None, _) => String::new(),
             (Some(g), GpuShows::Load) => percent(g.load),
@@ -445,6 +463,69 @@ fn meter_icon(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>) {
         f.step(4.0);
     }
     percent_ring(f, load, load_color(&c, load.unwrap_or_default()), c.track);
+}
+
+/// Two independent drive readings, not two partitions or two sensors on the same drive.
+fn drive_rows(st: &State) -> [Option<f32>; 2] {
+    [0, 1].map(|i| st.stats.temperatures.drives.get(i).and_then(|d| d.celsius).map(f32::from))
+}
+
+fn stacked_meter(f: &mut Flow, st: &State, i: Island) {
+    let t = &st.stats.temperatures;
+    let load = match i {
+        Island::Cpu => Some(st.stats.cpu),
+        Island::Memory => Some(part(st.stats.mem_used, st.stats.mem_total)),
+        _ => None,
+    };
+    let ink = load_color(&f.c, load.unwrap_or_default());
+    let heat = |v: Option<f32>| v.map_or_else(|| "–".to_owned(), |v| degrees(st, v));
+    let lines = if let Some(v) = load { [percent_value(v).to_string(), heat(if i == Island::Cpu { t.cpu } else { t.memory })] } else { drive_rows(st).map(heat) };
+    f.add(36.0, |ui, r| {
+        let (x, y) = (r.cx(), r.cy());
+        let body = match i {
+            Island::Cpu => {
+                for pin in [-9., -3., 3., 9.] {
+                    for edge in [-18., 14.] {
+                        ui.p.fill(rect(x + pin - 1., y + edge, 2., 4.), 1., ink);
+                        ui.p.fill(rect(x + edge, y + pin - 1., 4., 2.), 1., ink);
+                    }
+                }
+                r.center(29., 29.)
+            }
+            Island::Memory => {
+                for pin in [-13., -9., -5., -1., 3., 9., 13.] {
+                    ui.p.fill(rect(x + pin - 1.25, y + 12., 2.5, 4.), 0.6, ink);
+                }
+                r.center(34., 28.).offset(0., -1.5)
+            }
+            _ => r.center(34., 32.),
+        };
+        if i != Island::Disk {
+            ui.p.fill(body, 4., ink.alpha(0.06));
+            ui.p.stroke(body, 4., 1.65, ink);
+        }
+        for (row, label) in lines.iter().enumerate() {
+            let at = if row == 0 { -1. } else { 1. };
+            let mut line = body.offset(0., at * if i == Island::Disk { 8.25 } else { 6.4 });
+            if i == Island::Disk {
+                let tray = line.center(34., 14.5);
+                ui.p.fill(tray, 3., ink.alpha(0.06));
+                ui.p.stroke(tray, 3., 1.45, ink);
+                ui.p.circle(tray.x + 4.5, tray.cy(), 1.25, ink);
+                line = line.offset(1.75, 0.);
+            }
+            let col = if label == "–" {
+                ui.c.dim
+            } else if row == 0 {
+                ui.c.text
+            } else {
+                ui.c.accent.mix(ui.c.text, 0.30)
+            };
+            let font = if i == Island::Disk { 12. } else { 12.5 };
+            let size = fitted_size(font, ui.p.measure(label, font, 600), if i == Island::Disk { 22. } else { body.w - 5. });
+            ui.center(label, line, size, 600, col);
+        }
+    });
 }
 
 fn battery_number(b: &smooth_platform::power::Battery, policy: Percentage) -> bool {
@@ -936,6 +1017,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
         true => st.cfg.bar.meters,
         false => Meters::Full,
     };
+    let stacked = st.cfg.bar.temperatures == Showing::Bar && matches!(i, Island::Cpu | Island::Memory | Island::Disk);
     let rings = st.cfg.bar.percent_rings
         && match i {
             Island::Cpu | Island::Memory => true,
@@ -945,6 +1027,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
         };
     // A ring is as far from the round end as from the edges.
     let (mut before, mut after) = match form {
+        _ if stacked => (7.0, 7.0),
         _ if i == Island::Network && st.cfg.bar.percent_rings => (6.0, 6.0),
         Meters::Number if rings => (DIAL_EDGE, DIAL_EDGE),
         Meters::Compact if rings && matches!(i, Island::Cpu | Island::Memory) => (7.0, 7.0),
@@ -957,7 +1040,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
         _ => (12.0, 12.0),
     };
     // The chip edges need less padding where another cell shares the same piece of glass.
-    if st.cfg.bar.group_meters && form == Meters::Compact && rings && matches!(i, Island::Cpu | Island::Memory) {
+    if st.cfg.bar.group_meters && (stacked || form == Meters::Compact && rings && matches!(i, Island::Cpu | Island::Memory)) {
         let mut previous = None;
         for current in st.islands_on(ctx.monitor) {
             if previous.is_some_and(|p| crate::layout::join(&st.cfg.bar, p, current)) {
@@ -971,6 +1054,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island, mini: bool) {
         }
     }
     f.gap(before);
+    if stacked {
+        stacked_meter(f, st, i);
+        f.gap(after);
+        return;
+    }
     match i {
         Island::Memory => filled(f, form, rings, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
         Island::Cpu => busy(f, form, rings, g::CPU, Some(st.stats.cpu), &st.cpu),
@@ -2116,6 +2204,40 @@ mod tests {
                 st.cfg.bar.percent_rings = true;
             }
         }
+    }
+
+    #[test]
+    fn temperatures_keep_chip_width_and_disk_order_when_readings_disappear() {
+        use super::*;
+        use smooth_platform::stats::DriveTemperature;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = crate::ui::tests::screen(1080.);
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.left = vec![Island::Cpu, Island::Memory, Island::Disk];
+        st.cfg.bar.meters = Meters::Compact;
+        st.cfg.bar.temperatures = Showing::Bar;
+        st.stats.mem_total = 100;
+        let measure = |st: &State| [Island::Cpu, Island::Memory, Island::Disk].map(|i| size(st, &sh, ctx, i));
+        let base = measure(&st);
+        st.stats.cpu = 1.;
+        st.stats.mem_used = 100;
+        st.stats.temperatures.cpu = Some(88.);
+        st.stats.temperatures.memory = Some(46.);
+        st.stats.temperatures.drives = vec![DriveTemperature { letters: vec!['C', 'D'], celsius: Some(48) }, DriveTemperature { letters: vec!['E'], celsius: Some(36) }];
+        assert_eq!(base, measure(&st));
+        assert_eq!(drive_rows(&st), [Some(48.), Some(36.)]);
+        assert!(detail(&st, Island::Cpu, 0).contains("88 °C"));
+        assert!(detail(&st, Island::Memory, 0).contains("46 °C"));
+        assert_eq!(detail(&st, Island::Disk, 0), "C:/D: 48 °C · E: 36 °C");
+        st.stats.temperatures.drives[0].celsius = None;
+        st.cfg.weather.units = smooth_core::config::Units::Fahrenheit;
+        assert_eq!(drive_rows(&st), [None, Some(36.)]);
+        assert_eq!(base, measure(&st));
+        assert!(detail(&st, Island::Cpu, 0).contains("190 °F"));
+        st.cfg.bar.temperatures = Showing::Hidden;
+        assert_eq!(detail(&st, Island::Cpu, 0), percent(1.));
+        assert!(!detail(&st, Island::Disk, 0).contains('°'));
+        assert_eq!(smooth_core::config::Config::parse("[bar]\ntemperatures = 'bar'").bar.temperatures, Showing::Bar);
     }
 
     #[test]

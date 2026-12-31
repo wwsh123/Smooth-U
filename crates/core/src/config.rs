@@ -559,6 +559,8 @@ pub struct Bar {
     pub percent_rings: bool,
     /// Adjacent meters, AI limits and GitHub share one background, with independent actions.
     pub group_meters: bool,
+    /// Per-component temperatures in stacked meters, in details only, or disabled.
+    pub temperatures: Showing,
     pub disk: DiskShows,
     /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
     pub drive: String,
@@ -1345,6 +1347,7 @@ impl Default for Bar {
             meters: Meters::Full,
             percent_rings: true,
             group_meters: true,
+            temperatures: Showing::Hidden,
             disk: DiskShows::Free,
             drive: String::new(),
             adapter: String::new(),

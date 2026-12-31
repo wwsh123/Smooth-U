@@ -1,4 +1,7 @@
 //! Processor, memory, disks, network traffic, graphics cards. Read only while something shows them.
+mod temperatures;
+pub use temperatures::{DriveTemperature, Temperatures};
+
 use crate::counters::Counters;
 use crate::gpu::Cards;
 pub use crate::gpu::Gpu;
@@ -39,6 +42,7 @@ impl Disk {
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
+    pub temperatures: Temperatures,
     /// Seconds since Windows was started.
     pub uptime: i64,
     pub mem_used: u64,
@@ -56,6 +60,7 @@ pub struct Stats {
 #[derive(Clone, Debug, Default)]
 pub struct Ask {
     pub disks: bool,
+    pub temperatures: bool,
     pub disk_activity: bool,
     /// Which network adapter; empty for the one that leads to the internet.
     pub adapter: String,
@@ -81,6 +86,7 @@ pub struct Sampler {
     top_at: Option<Instant>,
     cards: Cards,
     utility: Option<Utility>,
+    thermometer: temperatures::Thermometer,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -149,12 +155,19 @@ impl Sampler {
             vec![]
         };
         let uptime = unsafe { GetTickCount64() } as i64 / 1000;
-        Stats { cpu, uptime, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up, adapter, gpus }
+        let temperatures = if ask.temperatures {
+            self.thermometer.sample(now)
+        } else {
+            self.thermometer = Default::default();
+            Temperatures::default()
+        };
+        Stats { cpu, temperatures, uptime, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up, adapter, gpus }
     }
     /// Nobody looks any more: let go of what is held open.
     pub fn rest(&mut self) {
         self.cards.rest();
         self.utility = None;
+        self.thermometer = Default::default();
         self.clear_top();
     }
 
@@ -312,13 +325,16 @@ pub(crate) fn ask<T: Default>(path: &str, code: u32) -> Option<T> {
     ask_with::<(), T>(path, code, None)
 }
 pub(crate) fn ask_with<Q, T: Default>(path: &str, code: u32, question: Option<&Q>) -> Option<T> {
+    query(path, code, question).map(|(value, _)| value)
+}
+fn query<Q, T: Default>(path: &str, code: u32, question: Option<&Q>) -> Option<(T, usize)> {
     unsafe {
         let h = CreateFileW(&HSTRING::from(path), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None).ok()?;
         let (mut out, mut n) = (T::default(), 0u32);
         let done =
             DeviceIoControl(h, code, question.map(|q| q as *const Q as _), question.map_or(0, |_| size_of::<Q>() as u32), Some(&mut out as *mut T as _), size_of::<T>() as u32, Some(&mut n), None);
         let _ = CloseHandle(h);
-        done.ok().map(|_| out)
+        done.ok().map(|_| (out, n as usize))
     }
 }
 /// The number of the drive a letter is on. A volume over several drives has none.

@@ -144,7 +144,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
-        "bar-rings" | "bar-rings-max" | "bar-rings-charging" | "bar-rings-low" | "bar-meters" => {
+        // Explicit diagnostic view: only these three meters, measured locally, no demo readings.
+        "bar-temperatures-live" => {
+            st.cfg.bar.order.clear();
+            st.cfg.bar.right.clear();
+            st.cfg.bar.left = vec![Island::Cpu, Island::Memory, Island::Disk];
+            st.cfg.bar.meters = smooth_core::config::Meters::Compact;
+            st.cfg.bar.temperatures = Showing::Bar;
+            let mut sampler = os::stats::Sampler::default();
+            let ask = os::stats::Ask { temperatures: true, ..Default::default() };
+            sampler.sample(&ask);
+            std::thread::sleep(Duration::from_millis(400));
+            st.stats = sampler.sample(&ask);
+            return Some(vec![]);
+        }
+        "bar-rings" | "bar-rings-max" | "bar-rings-charging" | "bar-rings-low" | "bar-meters" | "bar-temperatures" | "bar-temperatures-missing" => {
             use smooth_core::config::{Count, Detail, DiskShows, Meters, Percentage};
             let max = name == "bar-rings-max";
             st.cfg.bar.order.clear();
@@ -175,6 +189,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             plan.windows[0].used = if max { 100.0 } else { 31.0 };
             plan.windows[1].used = 0.0;
             st.cfg.ai.accounts = [(plan.id.clone(), Showing::Bar)].into_iter().collect();
+            if name.starts_with("bar-temperatures") {
+                st.cfg.bar.left.insert(2, Island::Disk);
+                st.cfg.bar.temperatures = Showing::Bar;
+                if name.ends_with("missing") {
+                    st.stats.temperatures.cpu = None;
+                    st.stats.temperatures.memory = None;
+                }
+            }
             if name == "bar-meters" {
                 st.cfg.bar.left = vec![Island::Memory, Island::Cpu, Island::Gpu, Island::Disk, Island::Network, Island::Ai, Island::Github];
                 st.cfg.bar.disk = DiskShows::Activity;
@@ -1207,6 +1229,11 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let gpu = |id, name: &str, load, used, total, celsius| os::stats::Gpu { id, name: name.into(), load, used, total, celsius };
     st.stats = os::stats::Stats {
         cpu: 0.41,
+        temperatures: os::stats::Temperatures {
+            cpu: Some(58.0),
+            memory: Some(43.0),
+            drives: vec![os::stats::DriveTemperature { letters: vec!['C'], celsius: Some(42) }, os::stats::DriveTemperature { letters: vec!['D'], celsius: Some(48) }],
+        },
         uptime: 3 * 86400 + 4 * 3600,
         mem_used: 27 * GB,
         mem_total: 32 * GB,

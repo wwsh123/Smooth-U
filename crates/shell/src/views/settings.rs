@@ -532,6 +532,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.meters",
             "bar.percent_rings",
             "bar.group_meters",
+            "bar.temperatures",
             "bar.disk",
             "bar.drive",
             "bar.adapter",
@@ -996,7 +997,7 @@ fn islands(l: &mut List) {
                 l.pick(island_name(i), sub, &places)
             }
         }
-        if i == Island::Disk && now.is_some() {
+        if i == Island::Disk && now.is_some() && cfg.bar.temperatures != Showing::Bar {
             l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             // Known since the island measures them.
             if st.stats.disks.len() > 1 {
@@ -1067,6 +1068,12 @@ fn islands(l: &mut List) {
         ("Group meters", "Combine adjacent meters, AI limits and GitHub in each section. Each stays clickable.")
     };
     l.toggle(label, hint, cfg.bar.group_meters, |c| c.bar.group_meters ^= true);
+    let (label, hint, details, on_bar) = if smooth_core::i18n::chinese() {
+        ("硬件温度", "CPU、内存下排显示温度，硬盘按物理盘分两行。", "仅详情", "图标内")
+    } else {
+        ("Hardware temperatures", "Below CPU and memory usage. One row per drive.", "Details", "In icons")
+    };
+    l.pick(label, hint, picks!(cfg.bar.temperatures, bar.temperatures; tr("Off") => Showing::Hidden, details => Showing::Panel, on_bar => Showing::Bar));
     l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
     l.toggle(tr("An arrow for the other tray icons"), tr("Opens them next to the bar instead of in quick settings"), cfg.bar.tray_arrow, |c| {
         c.bar.tray_arrow ^= true;

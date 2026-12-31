@@ -39,10 +39,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (n.min(most) as f32 * 236.0 + 20.0, (n.div_ceil(most) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0 + if st.cfg.bar.temperatures != Showing::Hidden { 32. } else { 0. }),
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * disk_height(st) + 40.0),
             Island::Charge => (330.0, (PAD * 2.0 + 34.0 + st.charges.len().max(1) as f32 * DEVICE).min(max)),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) }).min(max)),
             Island::Github => (400.0, 260.0),
@@ -96,12 +96,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
             let s = &st.stats;
             meter_title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, part(s.mem_used, s.mem_total), tr("in use"));
+            sensor_line(ui, &mut a, s.temperatures.memory);
             top(ui, a, By::Memory);
         }
         Island::Cpu => {
             let up = if st.stats.uptime > 0 { tr("Up for {}").replace("{}", &span(st.stats.uptime)) } else { String::new() };
             meter_title(ui, &mut a, tr("Processor"), &up);
             lately(ui, &mut a, st.stats.cpu, &st.cpu);
+            sensor_line(ui, &mut a, st.stats.temperatures.cpu);
             top(ui, a, By::Cpu);
         }
         Island::Gpu => {
@@ -147,12 +149,19 @@ pub fn draw(ui: &mut Ui, w: &What) {
             meter_title(ui, &mut a, tr("Disks"), "");
             a.cut_top(4.0);
             for d in &st.stats.disks {
-                let r = a.cut_top(72.0).inset(0.0, 4.0);
+                let r = a.cut_top(disk_height(st)).inset(0.0, 4.0);
                 ui.card(r);
                 let mut q = r.inset(14.0, 11.0);
                 let name = d.name();
                 let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(180.0), 12.0, 400, c.dim);
+                let summary = format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free)));
+                if st.cfg.bar.temperatures != Showing::Hidden {
+                    let display = st.stats.temperatures.disk(d.letter).map_or_else(|| "–".to_owned(), |v| temperature(st, v));
+                    ui.right(&display, t.cut_right(62.), 13., 600, c.accent.mix(c.text, 0.30));
+                    ui.text(&summary, q.cut_top(18.), 12., 400, c.dim);
+                } else {
+                    ui.right(&summary, t.cut_right(180.0), 12.0, 400, c.dim);
+                }
                 ui.text(&name, t, 13.0, 600, c.text);
                 let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 level(ui, b, 1.0 - part(d.free, d.total));
@@ -178,6 +187,24 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         _ => {}
     }
+}
+
+fn disk_height(st: &State) -> f32 {
+    if st.cfg.bar.temperatures == Showing::Hidden {
+        72.
+    } else {
+        86.
+    }
+}
+
+fn sensor_line(ui: &mut Ui, a: &mut Rect, value: Option<f32>) {
+    if ui.st.cfg.bar.temperatures == Showing::Hidden {
+        return;
+    }
+    let row = a.cut_top(32.).inset(0., 4.);
+    ui.text(tr("Temperature"), row, 13., 600, ui.c.text);
+    let unavailable = if smooth_core::i18n::chinese() { "暂无传感器读数" } else { "No sensor reading" };
+    ui.right(&value.map_or_else(|| unavailable.into(), |v| temperature(ui.st, v)), row, 13., 600, if value.is_some() { ui.c.accent.mix(ui.c.text, 0.30) } else { ui.c.dim });
 }
 
 /// The apps there was no room for on the bar.

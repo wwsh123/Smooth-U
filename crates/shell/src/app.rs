@@ -1023,6 +1023,8 @@ impl App {
                 let (disks, card) = (widget == Some(Island::Disk), widget == Some(Island::Gpu));
                 let ask = stats::Ask {
                     disks: disks || disk,
+                    temperatures: self.st.cfg.bar.temperatures != Showing::Hidden
+                        && (widget.is_some_and(|i| matches!(i, Island::Cpu | Island::Memory | Island::Disk)) || self.shows(|i| matches!(i, Island::Cpu | Island::Memory | Island::Disk))),
                     disk_activity: disks || disk && self.st.cfg.bar.disk == DiskShows::Activity,
                     adapter: self.st.cfg.bar.adapter.clone(),
                     gpu: card || gpu,
@@ -4144,7 +4146,7 @@ impl App {
             self.later(Tick::Stats, 0);
         }
         let shows = |c: &Config, i| c.bar.zone(i).map(|_| (c.bar.disk, c.bar.gpu, c.bar.card.clone()));
-        if [Island::Disk, Island::Gpu].into_iter().any(|i| shows(&now, i).is_some() && shows(&now, i) != shows(&was, i)) {
+        if was.bar.temperatures != now.bar.temperatures || [Island::Disk, Island::Gpu].into_iter().any(|i| shows(&now, i).is_some() && shows(&now, i) != shows(&was, i)) {
             self.looks = 0;
             self.later(Tick::Stats, 0);
         }
